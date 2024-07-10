@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2017-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -30,6 +30,7 @@ const auto &_type_info_##Id = TypeTable::GetTypeId<Type>()
 #include "dali/core/float16.h"
 #include "dali/pipeline/data/backend.h"
 #include "dali/core/per_stream_pool.h"
+#include "dali/core/cuda_stream_pool.h"
 #include "dali/kernels/common/scatter_gather.h"
 
 namespace dali {
@@ -44,36 +45,54 @@ ScatterGatherPool& ScatterGatherPoolInstance() {
 }
 
 void ScatterGatherCopy(void **dsts, const void **srcs, const Index *sizes, int n, int element_size,
-                       cudaStream_t stream) {
-  auto sc = ScatterGatherPoolInstance().Get(stream, kMaxSizePerBlock);
+                       AccessOrder order) {
+  if (!order.is_device()) {
+    CUDAStreamLease stream = CUDAStreamPool::instance().Get();
+    ScatterGatherCopy(dsts, srcs, sizes, n, element_size, stream);
+    AccessOrder::host().wait(stream);
+    return;
+  }
+  auto sc = ScatterGatherPoolInstance().Get(order.stream(), kMaxSizePerBlock);
   for (int i = 0; i < n; i++) {
     sc->AddCopy(dsts[i], srcs[i], sizes[i] * element_size);
   }
-  sc->Run(stream, true, kernels::ScatterGatherGPU::Method::Kernel);
+  sc->Run(order.stream(), true, kernels::ScatterGatherGPU::Method::Kernel);
 }
 
 void ScatterGatherCopy(void *dst, const void **srcs, const Index *sizes, int n, int element_size,
-                       cudaStream_t stream) {
-  auto sc = ScatterGatherPoolInstance().Get(stream, kMaxSizePerBlock);
+                       AccessOrder order) {
+  if (!order.is_device()) {
+    CUDAStreamLease stream = CUDAStreamPool::instance().Get();
+    ScatterGatherCopy(dst, srcs, sizes, n, element_size, stream);
+    AccessOrder::host().wait(stream);
+    return;
+  }
+  auto sc = ScatterGatherPoolInstance().Get(order.stream(), kMaxSizePerBlock);
   auto *sample_dst = reinterpret_cast<uint8_t*>(dst);
   for (int i = 0; i < n; i++) {
     auto nbytes = sizes[i] * element_size;
     sc->AddCopy(sample_dst, srcs[i], nbytes);
     sample_dst += nbytes;
   }
-  sc->Run(stream, true, kernels::ScatterGatherGPU::Method::Kernel);
+  sc->Run(order.stream(), true, kernels::ScatterGatherGPU::Method::Kernel);
 }
 
 void ScatterGatherCopy(void **dsts, const void *src, const Index *sizes, int n, int element_size,
-                       cudaStream_t stream) {
-  auto sc = ScatterGatherPoolInstance().Get(stream, kMaxSizePerBlock);
+                       AccessOrder order) {
+  if (!order.is_device()) {
+    CUDAStreamLease stream = CUDAStreamPool::instance().Get();
+    ScatterGatherCopy(dsts, src, sizes, n, element_size, stream);
+    AccessOrder::host().wait(stream);
+    return;
+  }
+  auto sc = ScatterGatherPoolInstance().Get(order.stream(), kMaxSizePerBlock);
   auto *sample_src = reinterpret_cast<const uint8_t*>(src);
   for (int i = 0; i < n; i++) {
     auto nbytes = sizes[i] * element_size;
     sc->AddCopy(dsts[i], sample_src, nbytes);
     sample_src += nbytes;
   }
-  sc->Run(stream, true, kernels::ScatterGatherGPU::Method::Kernel);
+  sc->Run(order.stream(), true, kernels::ScatterGatherGPU::Method::Kernel);
 }
 
 }  // namespace detail
@@ -90,7 +109,7 @@ void TypeInfo::Copy(
       const void *src,
       std::optional<int> src_dev_id,
       Index n,
-      cudaStream_t stream,
+      AccessOrder order,
       bool use_copy_kernel) const {
   constexpr bool is_host_to_host = std::is_same<DstBackend, CPUBackend>::value &&
                                    std::is_same<SrcBackend, CPUBackend>::value;
@@ -101,19 +120,32 @@ void TypeInfo::Copy(
 
   if (is_host_to_host) {
     // We don't honor stream order for H2H copies so we error out if a stream is passed
-    if (stream)
+    if (order.is_device())
       throw std::logic_error("Cannot issue a H2H copy on a stream");
 
     // Call our copy function
     copier_(dst, src, n);
-  } else if (use_copy_kernel && !cross_device) {
-    detail::LaunchCopyKernel(dst, src, n * size(), stream);
   } else {
-    if (cross_device) {
+    // If the order is not a device stream, use a temporary stream and synchronize with the host
+    CUDAStreamLease tmp_stream;
+    cudaStream_t stream;
+    if (order.is_device()) {
+      stream = order.stream();
+    } else {
+      tmp_stream = CUDAStreamPool::instance().Get();
+      stream = tmp_stream;
+    }
+
+    if (use_copy_kernel && !cross_device) {
+      detail::LaunchCopyKernel(dst, src, n * size(), stream);
+    } else if (cross_device) {
       CUDA_CALL(cudaMemcpyPeerAsync(dst, *dst_dev_id, src, *src_dev_id, n*size(), stream));
     } else {
       MemCopy(dst, src, n*size(), stream);
     }
+
+    if (!order.is_device())
+      CUDA_CALL(cudaStreamSynchronize(stream));
   }
 }
 
@@ -123,7 +155,7 @@ template void TypeInfo::Copy<CPUBackend, CPUBackend>(
     const void *src,
     std::optional<int> src_dev_id,
     Index n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<CPUBackend, GPUBackend>(
@@ -132,7 +164,7 @@ template void TypeInfo::Copy<CPUBackend, GPUBackend>(
     const void *src,
     std::optional<int> src_dev_id,
     Index n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<GPUBackend, CPUBackend>(
@@ -141,7 +173,7 @@ template void TypeInfo::Copy<GPUBackend, CPUBackend>(
     const void *src,
     std::optional<int> src_dev_id,
     Index n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<GPUBackend, GPUBackend>(
@@ -150,7 +182,7 @@ template void TypeInfo::Copy<GPUBackend, GPUBackend>(
     const void *src,
     std::optional<int> src_dev_id,
     Index n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template <typename DstBackend, typename SrcBackend>
@@ -161,17 +193,17 @@ void TypeInfo::Copy(
       std::optional<int> src_dev_id,
       const Index* sizes,
       int n,
-      cudaStream_t stream,
+      AccessOrder order,
       bool use_copy_kernel) const {
   constexpr bool is_host_to_host = std::is_same<DstBackend, CPUBackend>::value &&
                                    std::is_same<SrcBackend, CPUBackend>::value;
   // assume same device if either is not set
   bool cross_device = src_dev_id && dst_dev_id && *src_dev_id != *dst_dev_id;
   if (!is_host_to_host && use_copy_kernel && !cross_device) {
-    detail::ScatterGatherCopy(dsts, srcs, sizes, n, size(), stream);
+    detail::ScatterGatherCopy(dsts, srcs, sizes, n, size(), order);
   } else {
     for (int i = 0; i < n; i++) {
-      Copy<DstBackend, SrcBackend>(dsts[i], dst_dev_id, srcs[i], src_dev_id, sizes[i], stream);
+      Copy<DstBackend, SrcBackend>(dsts[i], dst_dev_id, srcs[i], src_dev_id, sizes[i], order);
     }
   }
 }
@@ -183,7 +215,7 @@ template void TypeInfo::Copy<CPUBackend, CPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<CPUBackend, GPUBackend>(
@@ -193,7 +225,7 @@ template void TypeInfo::Copy<CPUBackend, GPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<GPUBackend, CPUBackend>(
@@ -203,7 +235,7 @@ template void TypeInfo::Copy<GPUBackend, CPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<GPUBackend, GPUBackend>(
@@ -213,7 +245,7 @@ template void TypeInfo::Copy<GPUBackend, GPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 
@@ -225,18 +257,18 @@ void TypeInfo::Copy(
       std::optional<int> src_dev_id,
       const Index* sizes,
       int n,
-      cudaStream_t stream,
+      AccessOrder order,
       bool use_copy_kernel) const {
   constexpr bool is_host_to_host = std::is_same<DstBackend, CPUBackend>::value &&
                                    std::is_same<SrcBackend, CPUBackend>::value;
   // assume same device if either is not set
   bool cross_device = src_dev_id && dst_dev_id && *src_dev_id != *dst_dev_id;
   if (!is_host_to_host && use_copy_kernel && !cross_device) {
-    detail::ScatterGatherCopy(dst, srcs, sizes, n, size(), stream);
+    detail::ScatterGatherCopy(dst, srcs, sizes, n, size(), order);
   } else {
     auto sample_dst = static_cast<uint8_t*>(dst);
     for (int i = 0; i < n; i++) {
-      Copy<DstBackend, SrcBackend>(sample_dst, dst_dev_id, srcs[i], src_dev_id, sizes[i], stream);
+      Copy<DstBackend, SrcBackend>(sample_dst, dst_dev_id, srcs[i], src_dev_id, sizes[i], order);
       sample_dst += sizes[i] * size();
     }
   }
@@ -250,7 +282,7 @@ template void TypeInfo::Copy<CPUBackend, CPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<CPUBackend, GPUBackend>(
@@ -260,7 +292,7 @@ template void TypeInfo::Copy<CPUBackend, GPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<GPUBackend, CPUBackend>(
@@ -270,7 +302,7 @@ template void TypeInfo::Copy<GPUBackend, CPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<GPUBackend, GPUBackend>(
@@ -280,7 +312,7 @@ template void TypeInfo::Copy<GPUBackend, GPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 
@@ -292,18 +324,18 @@ void TypeInfo::Copy(
       std::optional<int> src_dev_id,
       const Index* sizes,
       int n,
-      cudaStream_t stream,
+      AccessOrder order,
       bool use_copy_kernel) const {
   constexpr bool is_host_to_host = std::is_same<DstBackend, CPUBackend>::value &&
                                    std::is_same<SrcBackend, CPUBackend>::value;
   // assume same device if either is not set
   bool cross_device = src_dev_id && dst_dev_id && *src_dev_id != *dst_dev_id;
   if (!is_host_to_host && use_copy_kernel && !cross_device) {
-    detail::ScatterGatherCopy(dsts, src, sizes, n, size(), stream);
+    detail::ScatterGatherCopy(dsts, src, sizes, n, size(), order);
   } else {
     auto sample_src = reinterpret_cast<const uint8_t*>(src);
     for (int i = 0; i < n; i++) {
-      Copy<DstBackend, SrcBackend>(dsts[i], dst_dev_id, sample_src, src_dev_id, sizes[i], stream);
+      Copy<DstBackend, SrcBackend>(dsts[i], dst_dev_id, sample_src, src_dev_id, sizes[i], order);
       sample_src += sizes[i] * size();
     }
   }
@@ -316,7 +348,7 @@ template void TypeInfo::Copy<CPUBackend, CPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<CPUBackend, GPUBackend>(
@@ -326,7 +358,7 @@ template void TypeInfo::Copy<CPUBackend, GPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<GPUBackend, CPUBackend>(
@@ -336,7 +368,7 @@ template void TypeInfo::Copy<GPUBackend, CPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 template void TypeInfo::Copy<GPUBackend, GPUBackend>(
@@ -346,7 +378,7 @@ template void TypeInfo::Copy<GPUBackend, GPUBackend>(
     std::optional<int> src_dev_id,
     const Index *sizes,
     int n,
-    cudaStream_t stream,
+    AccessOrder order,
     bool use_copy_kernel) const;
 
 }  // namespace dali
