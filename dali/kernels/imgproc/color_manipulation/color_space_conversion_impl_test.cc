@@ -1182,6 +1182,71 @@ TEST(ColorSpaceConversionTest, ITU_R_BT709_YCbCr2RGB_RoundTripOfPrimaries) {
   }
 }
 
+TEST(ColorSpaceConversionTest, CIELabD65PinnedU8) {
+  // Pinned D65 values produced by the analytical implementation. They match OpenCV's float
+  // COLOR_RGB2Lab conversion after uint8 mapping; OpenCV's uint8 path differs by at most 1.
+  EXPECT_EQ((cielab_d65::rgb_to_lab<uint8_t>(u8vec3(0, 0, 0))), u8vec3(0, 128, 128));
+  EXPECT_EQ((cielab_d65::rgb_to_lab<uint8_t>(u8vec3(255, 255, 255))), u8vec3(255, 128, 128));
+  EXPECT_EQ((cielab_d65::rgb_to_lab<uint8_t>(u8vec3(255, 0, 0))), u8vec3(136, 208, 195));
+  EXPECT_EQ((cielab_d65::rgb_to_lab<uint8_t>(u8vec3(0, 255, 0))), u8vec3(224, 42, 211));
+  EXPECT_EQ((cielab_d65::rgb_to_lab<uint8_t>(u8vec3(0, 0, 255))), u8vec3(82, 207, 20));
+  EXPECT_EQ((cielab_d65::rgb_to_lab<uint8_t>(u8vec3(255, 255, 0))), u8vec3(248, 106, 222));
+  EXPECT_EQ((cielab_d65::rgb_to_lab<uint8_t>(u8vec3(0, 255, 255))), u8vec3(232, 80, 114));
+  EXPECT_EQ((cielab_d65::rgb_to_lab<uint8_t>(u8vec3(255, 0, 255))), u8vec3(154, 226, 67));
+  EXPECT_EQ((cielab_d65::rgb_to_lab<uint8_t>(u8vec3(128, 128, 128))), u8vec3(137, 128, 128));
+}
+
+TEST(ColorSpaceConversionTest, CIELabD50PinnedU8) {
+  // Reference values for the Bradford-adapted D50 sRGB-to-Lab transform.
+  EXPECT_EQ((cielab_d50::rgb_to_lab<uint8_t>(u8vec3(0, 0, 0))), u8vec3(0, 128, 128));
+  EXPECT_EQ((cielab_d50::rgb_to_lab<uint8_t>(u8vec3(255, 255, 255))), u8vec3(255, 128, 128));
+  EXPECT_EQ((cielab_d50::rgb_to_lab<uint8_t>(u8vec3(255, 0, 0))), u8vec3(138, 209, 198));
+  EXPECT_EQ((cielab_d50::rgb_to_lab<uint8_t>(u8vec3(0, 255, 0))), u8vec3(224, 49, 209));
+  EXPECT_EQ((cielab_d50::rgb_to_lab<uint8_t>(u8vec3(0, 0, 255))), u8vec3(75, 196, 16));
+  EXPECT_EQ((cielab_d50::rgb_to_lab<uint8_t>(u8vec3(128, 128, 128))), u8vec3(137, 128, 128));
+
+  // Verify D50 and D65 differ on chromatic primaries
+  EXPECT_NE((cielab_d50::rgb_to_lab<uint8_t>(u8vec3(0, 0, 255))),
+            (cielab_d65::rgb_to_lab<uint8_t>(u8vec3(0, 0, 255))));
+}
+
+TEST(ColorSpaceConversionTest, CIELabD65ToRGBPinnedU8) {
+  EXPECT_EQ((cielab_d65::lab_to_rgb<uint8_t>(u8vec3(136, 208, 195))), u8vec3(255, 2, 1));
+  EXPECT_EQ((cielab_d65::lab_to_rgb<uint8_t>(u8vec3(224, 42, 211))), u8vec3(7, 255, 4));
+  EXPECT_EQ((cielab_d65::lab_to_rgb<uint8_t>(u8vec3(82, 207, 20))), u8vec3(0, 1, 255));
+  EXPECT_EQ((cielab_d65::lab_to_rgb<uint8_t>(u8vec3(248, 106, 222))), u8vec3(254, 255, 8));
+  EXPECT_EQ((cielab_d65::lab_to_rgb<uint8_t>(u8vec3(232, 80, 114))), u8vec3(4, 255, 254));
+  EXPECT_EQ((cielab_d65::lab_to_rgb<uint8_t>(u8vec3(154, 226, 67))), u8vec3(255, 5, 255));
+  EXPECT_EQ((cielab_d65::lab_to_rgb<uint8_t>(u8vec3(137, 128, 128))), u8vec3(128, 128, 128));
+}
+
+TEST(ColorSpaceConversionTest, CIELabNearBlackPinnedU8) {
+  // Near-black colors exercise the linear segments of the sRGB transfer functions and of the
+  // CIELAB f(t) and its inverse.
+  EXPECT_EQ((cielab_d65::rgb_to_lab<uint8_t>(u8vec3(5, 5, 5))), u8vec3(3, 128, 128));
+  EXPECT_EQ((cielab_d65::rgb_to_lab<uint8_t>(u8vec3(10, 0, 0))), u8vec3(1, 131, 129));
+  EXPECT_EQ((cielab_d50::rgb_to_lab<uint8_t>(u8vec3(0, 0, 10))), u8vec3(0, 129, 124));
+  EXPECT_EQ((cielab_d65::lab_to_rgb<uint8_t>(u8vec3(3, 128, 128))), u8vec3(4, 4, 4));
+  EXPECT_EQ((cielab_d65::lab_to_rgb<uint8_t>(u8vec3(16, 128, 128))), u8vec3(20, 20, 20));
+  EXPECT_EQ((cielab_d50::lab_to_rgb<uint8_t>(u8vec3(2, 131, 129))), u8vec3(11, 0, 1));
+}
+
+TEST(ColorSpaceConversionTest, CIELabRoundTripU8) {
+  for (auto rgb : {u8vec3(0, 0, 0), u8vec3(255, 255, 255), u8vec3(255, 0, 0),
+                   u8vec3(0, 255, 0), u8vec3(0, 0, 255), u8vec3(255, 255, 0),
+                   u8vec3(0, 255, 255), u8vec3(255, 0, 255), u8vec3(128, 128, 128)}) {
+    auto lab_d65 = cielab_d65::rgb_to_lab<uint8_t>(rgb);
+    auto back_d65 = cielab_d65::lab_to_rgb<uint8_t>(lab_d65);
+    auto lab_d50 = cielab_d50::rgb_to_lab<uint8_t>(rgb);
+    auto back_d50 = cielab_d50::lab_to_rgb<uint8_t>(lab_d50);
+
+    for (int c = 0; c < 3; c++) {
+      EXPECT_NEAR(back_d65[c], rgb[c], 12);
+      EXPECT_NEAR(back_d50[c], rgb[c], 12);
+    }
+  }
+}
+
 }  // namespace test
 }  // namespace color
 }  // namespace kernels
