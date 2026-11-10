@@ -1148,7 +1148,7 @@ def _too_short_error(num_entries, sequence_length, stride):
     return (
         f"{entries} too short for a whole sequence: with pad_mode='none',"
         f" sequence_length={sequence_length} and stride={stride} need at least"
-        f" {sequence_length * stride} frames.*"
+        f" {(sequence_length - 1) * stride + 1} frames.*"
     )
 
 
@@ -1283,8 +1283,8 @@ def test_huge_stride_times_sequence_length_raises_instead_of_hanging(device):
 
 @cartesian_params(devices)
 def test_padded_tail_past_int_max_raises(device):
-    # stride * sequence_length fits in int, but the padded tail sample of the range [10, 20)
-    # starts at frame 10 and would end at frame 10 + INT_MAX.
+    # stride * sequence_length fits in int, but the sample of the range [10, 20) that starts at
+    # frame 10 would end at frame 10 + INT_MAX.
     int_max = 2**31 - 1
     list_file = _write_file_list([f"{CFR_VP9_60FPS_FILE} 0 10 20"])
 
@@ -1320,9 +1320,8 @@ def test_file_list_with_only_ranges_too_short_for_a_sequence_raises(device):
 
 @cartesian_params(devices)
 def test_file_list_strided_range_too_short_for_a_sequence_raises(device):
-    # '0 10' holds frames 0, 3, 6 and 9, but a sequence of 4 with stride 3 needs 12 frames from
-    # its start
-    p = _file_list_reader_pipeline(device, ["0 0 10"], stride=3)
+    # A sequence of 4 with stride 3 spans 10 frames (0, 3, 6 and 9); '0 9' holds only 9
+    p = _file_list_reader_pipeline(device, ["0 0 9"], stride=3)
     with assert_raises(
         RuntimeError,
         glob="*No samples could be built from the input: " + _too_short_error(1, 4, 3),
@@ -1332,8 +1331,8 @@ def test_file_list_strided_range_too_short_for_a_sequence_raises(device):
 
 @cartesian_params(devices)
 def test_file_list_strided_range_of_a_whole_sequence(device):
-    # 12 frames are enough for the sequence above
-    p = _file_list_reader_pipeline(device, ["0 0 12"], stride=3)
+    # 10 frames are enough for the sequence above, as in the legacy reader
+    p = _file_list_reader_pipeline(device, ["0 0 10"], stride=3)
     p.build()
     assert p.reader_meta("reader")["epoch_size"] == 1
     (frame_num,) = p.run()
@@ -1706,3 +1705,38 @@ def test_file_list_timestamps_no_frames_in_any_range(device):
     list_file = _write_file_list([f"{VIDEO_0} 0 11.0 12.0"])  # after the end of the stream (10 s)
     with assert_raises(RuntimeError, glob=SKIPPED_ONE_ENTRY):
         _file_list_frame_selection(_experimental_reader(device), list_file)
+
+
+@cartesian_params(devices)
+def test_strided_sequence_fits_when_its_last_frame_exists(device):
+    # sequence_length=3, stride=4 uses the frames s, s+4 and s+8: a span of 9 frames. A 9-frame
+    # range holds exactly one sequence, as for the legacy reader. The second, longer entry keeps
+    # the dataset non-empty without the change.
+    list_file = _write_file_list([f"{VIDEO_0} 0 0 9", f"{VIDEO_0} 1 0 30"])
+    kwargs = dict(file_list=list_file, sequence_length=3, stride=4)
+    experimental = _collect_samples(
+        functools.partial(fn.experimental.readers.video, device=device, file_list_format="frames"),
+        **kwargs,
+    )
+    legacy = _collect_samples(
+        functools.partial(fn.readers.video, device="gpu", file_list_frame_num=True), **kwargs
+    )
+    expected = (3, [(0, 0, 3), (1, 0, 3), (1, 12, 3)])
+    assert legacy == expected, f"legacy: {legacy}"
+    assert experimental == expected, f"experimental: {experimental}, legacy: {legacy}"
+
+
+@cartesian_params(devices, [1, 3, 7])
+def test_epoch_size_with_sequences_of_one_frame_does_not_depend_on_the_stride(device, stride):
+    # a sequence of one frame spans one frame, whatever the stride is: every frame of the video
+    # starts a sample (the epoch depended on the stride, and lost stride - 1 frames at the end)
+    list_file = _write_file_list([f"{CFR_VP9_60FPS_FILE} 0 0 50"])
+    epoch_size, samples = _collect_samples(
+        functools.partial(fn.experimental.readers.video, device=device, file_list_format="frames"),
+        file_list=list_file,
+        sequence_length=1,
+        stride=stride,
+        step=1,
+    )
+    assert epoch_size == 50, f"stride {stride}: {epoch_size} samples"
+    assert [first for _, first, _ in samples] == list(range(50))

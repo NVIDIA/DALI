@@ -549,24 +549,9 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
       } else {
         // The constructor checked that stride_ * sequence_len_ fits in int.
         const int full_seq_stride = stride_ * sequence_len_;
-        // int64: after the last sample, start + step_ can exceed INT_MAX.
-        int64_t start = entry.start_frame;
-        const size_t num_samples_before = samples_.size();
-        for (; start + full_seq_stride <= entry.end_frame; start += step_) {
-          LOG_LINE << "Adding sample with start=" << start << ", end=" << start + full_seq_stride
-                   << ", stride=" << stride_ << std::endl;
-          // the sample ends at or before entry.end_frame, so its frame indices fit in int
-          samples_.emplace_back(&entry, static_cast<int>(start),
-                                static_cast<int>(start + full_seq_stride), stride_);
-        }
-
-        // if we have a tail that doesn't fit a full sequence and we allow padding, extend the last
-        // sequence
-        if (boundary_type_ != boundary::BoundaryType::ISOLATED && start < entry.end_frame) {
-          LOG_LINE << "Adding padded tail sample starting at frame " << start
-                   << ", end=" << entry.end_frame << ", stride=" << stride_ << std::endl;
-          // Unlike the samples above, the padded one ends past entry.end_frame, possibly past
-          // INT_MAX (start < entry.end_frame, so start itself fits in int).
+        // A sample ends full_seq_stride frames after its start, possibly past INT_MAX (its start
+        // is a frame of the range, so the start itself fits in int).
+        auto add_sample = [&](int64_t start) {
           int end;
           const bool overflow =
               __builtin_add_overflow(static_cast<int>(start), full_seq_stride, &end);
@@ -576,9 +561,29 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
                                    ", which exceeds the supported frame index range. Reduce "
                                    "stride or sequence_length."));
           samples_.emplace_back(&entry, static_cast<int>(start), end, stride_);
+        };
+        // A sequence only needs its last frame to exist: it spans
+        // (sequence_length - 1) * stride + 1 frames, not stride * sequence_length (as in the legacy
+        // reader). The end of the sample (see add_sample) can be up to stride - 1 frames past the
+        // last frame of the range, which the frames decoder does not read.
+        const int64_t seq_span = static_cast<int64_t>(sequence_len_ - 1) * stride_ + 1;
+        // int64: after the last sample, start + step_ can exceed INT_MAX.
+        int64_t start = entry.start_frame;
+        const size_t num_samples_before = samples_.size();
+        for (; start + seq_span <= entry.end_frame; start += step_) {
+          LOG_LINE << "Adding sample with start=" << start << ", end=" << start + full_seq_stride
+                   << ", stride=" << stride_ << std::endl;
+          add_sample(start);
         }
-        // Only possible with pad_mode='none': a sample needs full_seq_stride frames from its
-        // start, which is more than the frames the sequence spans when stride > 1.
+
+        // if we have a tail that doesn't fit a full sequence and we allow padding, extend the last
+        // sequence
+        if (boundary_type_ != boundary::BoundaryType::ISOLATED && start < entry.end_frame) {
+          LOG_LINE << "Adding padded tail sample starting at frame " << start
+                   << ", end=" << entry.end_frame << ", stride=" << stride_ << std::endl;
+          add_sample(start);
+        }
+        // Only possible with pad_mode='none', when the range is shorter than seq_span.
         if (samples_.size() == num_samples_before)
           ++num_too_short;
       }
@@ -601,7 +606,7 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
         why << (num_skipped > 0 ? "; " : "") << entries(num_too_short)
             << " too short for a whole sequence: with pad_mode='none', sequence_length="
             << sequence_len_ << " and stride=" << stride_ << " need at least "
-            << int64_t{sequence_len_} * stride_ << " frames";
+            << int64_t{sequence_len_ - 1} * stride_ + 1 << " frames";
       // The constructor throws when there are no files, and every file without a sample is
       // counted in one of the two
       assert(num_skipped + num_too_short == static_cast<int64_t>(video_files_info_.size()));
@@ -1381,9 +1386,9 @@ The ``stride``, ``step``, and ``pad_mode`` arguments are ignored.)code",
         R"code(How to handle videos with insufficient frames when using start_frame/sequence_length/stride:
 
 * ``'none'``: No padding: a sequence that would extend past the last frame is not returned, so
-  every sample has exactly ``sequence_length`` frames: ABC -> (dropped). A sequence takes
-  ``sequence_length * stride`` frames from its first one, so with ``stride=3`` a sequence of 4
-  needs 12 frames, although it returns only frames 0, 3, 6 and 9.
+  every sample has exactly ``sequence_length`` frames: ABC -> (dropped). A sequence spans
+  ``(sequence_length - 1) * stride + 1`` frames from its first one, so with ``stride=3`` a
+  sequence of 4 needs 10 frames: 0, 3, 6 and 9.
 * ``'constant'``: Pad with a fixed value (specified by ``fill_value``): ABC -> ABCPPP
 * ``'edge'`` or ``'repeat'``: Repeat the last valid frame: ABC -> ABCCCC
 * ``'reflect_1001'`` or ``'symmetric'``: Reflect padding, including the last element: ABC -> ABCCBA
