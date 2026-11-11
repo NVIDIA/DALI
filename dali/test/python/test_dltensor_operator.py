@@ -1,4 +1,4 @@
-# Copyright (c) 2019, 2022-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2019, 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -17,11 +17,12 @@ import nvidia.dali.ops as ops
 import nvidia.dali.types as types
 import os
 import random
+from contextlib import nullcontext
 from functools import partial
 from nvidia.dali.pipeline import Pipeline
 from nvidia.dali import fn, pipeline_def
 from nvidia.dali.python_function_plugin import current_dali_stream
-from nose_utils import attr
+from nose_utils import assert_raises, attr
 
 test_data_root = os.environ["DALI_EXTRA_PATH"]
 images_dir = os.path.join(test_data_root, "db", "single", "jpeg")
@@ -298,8 +299,7 @@ def test_cupy_kernel_gray_scale():
 
 
 def get_random_torch_batch(g, shapes, dtype):
-    is_fp = torch.is_floating_point(torch.tensor([], dtype=dtype))
-    if is_fp:
+    if dtype.is_floating_point or dtype.is_complex:
         return [torch.rand((shape), generator=g, dtype=dtype) for shape in shapes]
     else:
         iinfo = torch.iinfo(dtype)
@@ -424,7 +424,14 @@ def _gpu_sliced_torch_suite():
     g.manual_seed(42)
 
     for case_name in ("slice_images", "slice_grey_images", "slice_vid", "slice_ndim_11"):
-        for dtype in (torch.uint8, torch.int16, torch.float32, torch.float64):
+        for dtype in (
+            torch.uint8,
+            torch.int16,
+            torch.float32,
+            torch.float64,
+            torch.complex64,
+            torch.complex128,
+        ):
             yield _gpu_sliced_torch_case, case_name, dtype, g
 
 
@@ -579,7 +586,14 @@ def _gpu_permuted_extents_torch_suite():
         "ndim_6_permute_all",
         "ndim_15_permute_all",
     ):
-        for dtype in (torch.uint8, torch.int16, torch.int32, torch.float64):
+        for dtype in (
+            torch.uint8,
+            torch.int16,
+            torch.int32,
+            torch.float64,
+            torch.complex64,
+            torch.complex128,
+        ):
             yield _gpu_permuted_extents_torch_case, case_name, dtype, g
 
 
@@ -663,3 +677,124 @@ def test_current_pipeline():
 
     pipe1.run()
     pipe2.run()
+
+
+def _run_pytorch_complex_case(device, real_inputs, imag_inputs, torch_dtype):
+    def make_complex_batch(batch):
+        ctx = (
+            torch.cuda.stream(torch.cuda.ExternalStream(current_dali_stream()))
+            if device == "gpu"
+            else nullcontext()
+        )
+        with ctx:
+            outputs = []
+            for dlt, imag_arr in zip(batch, imag_inputs, strict=True):
+                real = torch_dlpack.from_dlpack(dlt)
+                imag = torch.as_tensor(imag_arr, device=real.device, dtype=real.dtype)
+                outputs.append(torch_dlpack.to_dlpack(torch.complex(real, imag)))
+            return outputs
+
+    @pipeline_def(batch_size=len(real_inputs), num_threads=2, device_id=0)
+    def pipeline():
+        data = fn.external_source(lambda: real_inputs)
+        inp = data.gpu() if device == "gpu" else data
+        return fn.dl_tensor_python_function(
+            inp,
+            device=device,
+            batch_processing=True,
+            function=make_complex_batch,
+            synchronize_stream=False,
+        )
+
+    (out,) = pipeline().run()
+    out_batch = out.as_cpu() if device == "gpu" else out
+    np_dtype = numpy.complex64 if torch_dtype == torch.complex64 else numpy.complex128
+    for real_arr, imag_arr, sample in zip(real_inputs, imag_inputs, out_batch, strict=True):
+        expected = numpy.empty(real_arr.shape, dtype=np_dtype)
+        expected.real = real_arr
+        expected.imag = imag_arr
+        actual = numpy.array(sample)
+        assert actual.dtype == np_dtype
+        numpy.testing.assert_array_equal(actual, expected)
+
+
+def _pytorch_complex_cpu_case(torch_dtype, batch_size, shape):
+    np_real_dtype = numpy.float32 if torch_dtype == torch.complex64 else numpy.float64
+    base = numpy.arange(numpy.prod(shape), dtype=np_real_dtype).reshape(shape)
+    real_inputs = [base + i * 10.0 for i in range(batch_size)]
+    imag_inputs = [-0.5 * inp + 1.25 for inp in real_inputs]
+    _run_pytorch_complex_case("cpu", real_inputs, imag_inputs, torch_dtype)
+
+
+def _pytorch_complex_empty_gpu_case(torch_dtype):
+    np_real_dtype = numpy.float32 if torch_dtype == torch.complex64 else numpy.float64
+    real_inputs = [numpy.empty((0, 4), dtype=np_real_dtype) for _ in range(2)]
+    imag_inputs = [numpy.empty((0, 4), dtype=np_real_dtype) for _ in range(2)]
+    _run_pytorch_complex_case("gpu", real_inputs, imag_inputs, torch_dtype)
+
+
+def _pytorch_complex_boundary_case(device, torch_dtype):
+    np_real_dtype = numpy.float32 if torch_dtype == torch.complex64 else numpy.float64
+    real_arr = numpy.array([[0.0, -0.0], [numpy.inf, -numpy.inf]], dtype=np_real_dtype)
+    imag_arr = numpy.array([[-0.0, numpy.nan], [1.0, numpy.inf]], dtype=np_real_dtype)
+    _run_pytorch_complex_case(device, [real_arr], [imag_arr], torch_dtype)
+
+
+def _pytorch_complex_mixed_dtype_error_case(device, torch_dtype):
+    np_real_dtype = numpy.float32 if torch_dtype == torch.complex64 else numpy.float64
+    real_inputs = [numpy.arange(4, dtype=np_real_dtype).reshape(2, 2) for _ in range(2)]
+
+    def make_mixed_batch(batch):
+        ctx = (
+            torch.cuda.stream(torch.cuda.ExternalStream(current_dali_stream()))
+            if device == "gpu"
+            else nullcontext()
+        )
+        with ctx:
+            outputs = []
+            for i, dlt in enumerate(batch):
+                real = torch_dlpack.from_dlpack(dlt)
+                tensor = real if i > 0 else torch.complex(real, -0.5 * real + 1.25)
+                outputs.append(torch_dlpack.to_dlpack(tensor))
+            return outputs
+
+    @pipeline_def(batch_size=2, num_threads=2, device_id=0)
+    def pipeline():
+        data = fn.external_source(lambda: real_inputs)
+        inp = data.gpu() if device == "gpu" else data
+        return fn.dl_tensor_python_function(
+            inp,
+            device=device,
+            batch_processing=True,
+            function=make_mixed_batch,
+            synchronize_stream=False,
+        )
+
+    p = pipeline()
+    with assert_raises(RuntimeError, glob="*consistent data type*"):
+        p.run()
+
+
+@attr("pytorch")
+def test_pytorch_complex_cpu_and_empty():
+    setup_pytorch()
+    for torch_dtype in (torch.complex64, torch.complex128):
+        yield _pytorch_complex_cpu_case, torch_dtype, 1, (3, 4)
+        yield _pytorch_complex_cpu_case, torch_dtype, 2, (0, 4)
+        yield _pytorch_complex_empty_gpu_case, torch_dtype
+
+
+@attr("pytorch")
+def test_pytorch_complex_boundary():
+    setup_pytorch()
+    for device in ("cpu", "gpu"):
+        for torch_dtype in (torch.complex64, torch.complex128):
+            yield _pytorch_complex_boundary_case, device, torch_dtype
+
+
+@attr("pytorch")
+def test_pytorch_complex_mixed_dtype_error():
+    setup_pytorch()
+    for device in ("cpu", "gpu"):
+        for torch_dtype in (torch.complex64, torch.complex128):
+            yield _pytorch_complex_mixed_dtype_error_case, device, torch_dtype

@@ -1,4 +1,4 @@
-// Copyright (c) 2019-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -14,6 +14,7 @@
 
 #include "dali/pipeline/util/copy_with_stride.h"
 #include <gtest/gtest.h>
+#include <complex>
 #include <memory>
 #include <utility>
 #include "dali/core/dev_buffer.h"
@@ -237,6 +238,109 @@ TEST(CopyWithStrideTest, SimpleCopyGPU) {
 
                                            7,  8,  9,
                                            10, 11, 12}));
+}
+
+template <typename ComplexT, typename ScalarT>
+void TestTransposedComplexGPU(DALIDataType dtype) {
+  // Shift by one scalar (4B for complex64, 8B for complex128) and transpose strides.
+  ScalarT h_data[] = {ScalarT(999),
+                      ScalarT(1), ScalarT(-1), ScalarT(2), ScalarT(-2), ScalarT(3), ScalarT(-3),
+                      ScalarT(4), ScalarT(-4), ScalarT(5), ScalarT(-5), ScalarT(6), ScalarT(-6)};
+  TensorShape<2> stride{1, 3};
+  TensorShape<2> shape{2, 2};
+  constexpr int vol = 4;
+  ASSERT_EQ(vol, volume(shape));
+  DeviceBuffer<ScalarT> data;
+  data.from_host(h_data);
+  auto dl_tensors = DlTensorSingletonBatch(AsDlTensor(data.data() + 1, dtype, shape, stride));
+  auto output_tl = SingletonTL(shape, dtype);
+  CopyDlTensorBatchGpu(output_tl, dl_tensors, 0);
+  std::array<ComplexT, vol> h_out;
+  CUDA_CALL(cudaMemcpy(h_out.data(), output_tl.raw_mutable_tensor(0), vol * sizeof(ComplexT),
+                       cudaMemcpyDeviceToHost));
+  std::array<ComplexT, vol> ref = {{{1, -1}, {4, -4},
+                                    {2, -2}, {5, -5}}};
+  ASSERT_TRUE(h_out == ref);
+}
+
+TEST(CopyWithStrideTest, Complex64GPU) {
+  TestTransposedComplexGPU<std::complex<float>, float>(DALI_COMPLEX64);
+}
+
+TEST(CopyWithStrideTest, Complex128GPU) {
+  TestTransposedComplexGPU<std::complex<double>, double>(DALI_COMPLEX128);
+}
+
+template <typename ComplexT>
+void TestCompactComplexGPU(DALIDataType dtype, bool explicit_strides) {
+  constexpr int vol = 6;
+  std::array<ComplexT, vol> h_data = {{{1, -1}, {2, -2}, {3, -3},
+                                       {4, -4}, {5, -5}, {6, -6}}};
+  TensorShape<2> shape{2, 3};
+  TensorShape<> stride = explicit_strides ? TensorShape<>{3, 1} : TensorShape<>{};
+  DeviceBuffer<ComplexT> data;
+  data.from_host(h_data);
+  auto dl_tensors = DlTensorSingletonBatch(AsDlTensor(data, dtype, shape, stride));
+  auto output_tl = SingletonTL(shape, dtype);
+  CopyDlTensorBatchGpu(output_tl, dl_tensors, 0);
+  std::array<ComplexT, vol> h_out;
+  CUDA_CALL(cudaMemcpy(h_out.data(), output_tl.raw_mutable_tensor(0), vol * sizeof(ComplexT),
+                       cudaMemcpyDeviceToHost));
+  ASSERT_TRUE(h_out == h_data);
+}
+
+TEST(CopyWithStrideTest, Complex64NullStridesGPU) {
+  TestCompactComplexGPU<std::complex<float>>(DALI_COMPLEX64, false);
+}
+
+TEST(CopyWithStrideTest, Complex128NullStridesGPU) {
+  TestCompactComplexGPU<std::complex<double>>(DALI_COMPLEX128, false);
+}
+
+TEST(CopyWithStrideTest, Complex64CompactStridesGPU) {
+  TestCompactComplexGPU<std::complex<float>>(DALI_COMPLEX64, true);
+}
+
+TEST(CopyWithStrideTest, Complex128CompactStridesGPU) {
+  TestCompactComplexGPU<std::complex<double>>(DALI_COMPLEX128, true);
+}
+
+template <typename ComplexT, typename ScalarT>
+void TestPartialMismatchComplex3DGPU(DALIDataType dtype) {
+  // Innermost dim matches compact stride (max_mismatched_ndim == 2 < ndim == 3).
+  constexpr int vol = 12;
+  ScalarT h_data[] = {
+      ScalarT(999),
+      ScalarT(1),  ScalarT(-1),  ScalarT(2),  ScalarT(-2),
+      ScalarT(3),  ScalarT(-3),  ScalarT(4),  ScalarT(-4),
+      ScalarT(5),  ScalarT(-5),  ScalarT(6),  ScalarT(-6),
+      ScalarT(7),  ScalarT(-7),  ScalarT(8),  ScalarT(-8),
+      ScalarT(9),  ScalarT(-9),  ScalarT(10), ScalarT(-10),
+      ScalarT(11), ScalarT(-11), ScalarT(12), ScalarT(-12),
+  };
+  TensorShape<3> shape{2, 3, 2};
+  TensorShape<3> stride{2, 4, 1};
+  DeviceBuffer<ScalarT> data;
+  data.from_host(h_data);
+  auto dl_tensors = DlTensorSingletonBatch(AsDlTensor(data.data() + 1, dtype, shape, stride));
+  auto output_tl = SingletonTL(shape, dtype);
+  CopyDlTensorBatchGpu(output_tl, dl_tensors, 0);
+  std::array<ComplexT, vol> h_out;
+  CUDA_CALL(cudaMemcpy(h_out.data(), output_tl.raw_mutable_tensor(0), vol * sizeof(ComplexT),
+                       cudaMemcpyDeviceToHost));
+  std::array<ComplexT, vol> ref = {{
+      {1, -1}, {2, -2}, {5, -5},  {6, -6},  {9, -9},  {10, -10},
+      {3, -3}, {4, -4}, {7, -7},  {8, -8},  {11, -11}, {12, -12},
+  }};
+  ASSERT_TRUE(h_out == ref);
+}
+
+TEST(CopyWithStrideTest, Complex64PartialMismatch3DGPU) {
+  TestPartialMismatchComplex3DGPU<std::complex<float>, float>(DALI_COMPLEX64);
+}
+
+TEST(CopyWithStrideTest, Complex128PartialMismatch3DGPU) {
+  TestPartialMismatchComplex3DGPU<std::complex<double>, double>(DALI_COMPLEX128);
 }
 
 }  // namespace dali
