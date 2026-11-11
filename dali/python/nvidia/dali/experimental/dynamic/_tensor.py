@@ -119,6 +119,8 @@ def _array_from_python(data, dtype=None):
             arr = _convert_integer_array(arr)
         elif arr.dtype == np.float64:
             arr = arr.astype(np.float32)
+        elif arr.dtype == np.complex128:
+            arr = arr.astype(np.complex64)
         elif arr.dtype == object:
             arr, converted_dtype_id = _try_convert_enums(arr)
     return arr, converted_dtype_id
