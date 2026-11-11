@@ -1,4 +1,4 @@
-# Copyright (c) 2020-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -65,13 +65,22 @@ def test_dlpack_tensor_list_gpu_to_cpu():
     assert torch.all(arr.cpu().eq(dali_torch_tensor.cpu()))
 
 
-def check_dlpack_types_gpu(t):
-    arr = torch.tensor([[[0.39], [1.5]], [[1.5], [0.33]]], device="cuda", dtype=t)
-    tensor = TensorGPU(to_dlpack(arr), "HWC")
+def _check_dlpack_types(t, device):
+    if t.is_complex:
+        data = [[[-0.39 + 0.5j], [1.5 - 2.1j]], [[-1.5 + 0.1j], [0.33 + 1.2j]]]
+    else:
+        data = [[[0.39], [1.5]], [[1.5], [0.33]]]
+    arr = torch.tensor(data, device=device, dtype=t)
+    tensor_cls = TensorGPU if device == "cuda" else TensorCPU
+    tensor = tensor_cls(to_dlpack(arr), "HWC")
     dali_torch_tensor = convert_to_torch(
         tensor, device=arr.device, dtype=arr.dtype, size=tensor.shape()
     )
     assert torch.all(arr.eq(dali_torch_tensor))
+
+
+def check_dlpack_types_gpu(t):
+    _check_dlpack_types(t, "cuda")
 
 
 def test_dlpack_interface_types():
@@ -86,6 +95,8 @@ def test_dlpack_interface_types():
         torch.float64,
         torch.float32,
         torch.float16,
+        torch.complex64,
+        torch.complex128,
     ]:
         yield check_dlpack_types_gpu, t
 
@@ -159,12 +170,7 @@ def test_tensor_list_gpu_from_dlpack():
 
 
 def check_dlpack_types_cpu(t):
-    arr = torch.tensor([[[0.39], [1.5]], [[1.5], [0.33]]], device="cpu", dtype=t)
-    tensor = TensorCPU(to_dlpack(arr), "HWC")
-    dali_torch_tensor = convert_to_torch(
-        tensor, device=arr.device, dtype=arr.dtype, size=tensor.shape()
-    )
-    assert torch.all(arr.eq(dali_torch_tensor))
+    _check_dlpack_types(t, "cpu")
 
 
 def test_dlpack_interface_types_cpu():
@@ -178,6 +184,8 @@ def test_dlpack_interface_types_cpu():
         torch.uint8,
         torch.float64,
         torch.float32,
+        torch.complex64,
+        torch.complex128,
     ]:
         yield check_dlpack_types_cpu, t
 

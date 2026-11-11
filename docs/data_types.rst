@@ -101,6 +101,13 @@ DALIDataType
 
 .. autofunction:: to_numpy_type
 
+.. note::
+   ``DALIDataType.COMPLEX64`` and ``DALIDataType.COMPLEX128`` are supported for data I/O
+   (such as CPU :meth:`nvidia.dali.fn.readers.numpy` and Dynamic Mode tensors/batches) and
+   interoperability with NumPy, CuPy, PyTorch, PaddlePaddle, and DLPack (via
+   ``__array_interface__``, ``__cuda_array_interface__``, and ``__dlpack__``). Most processing
+   operators do not support complex types yet.
+
 DALIIterpType
 ^^^^^^^^^^^^^
 .. autoenum:: DALIInterpType

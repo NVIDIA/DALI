@@ -1,4 +1,4 @@
-# Copyright (c) 2020-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -68,6 +68,8 @@ def is_gds_supported(device_id=0):
 def create_numpy_file(filename, shape, typ, fortran_order):
     # generate random array
     arr = rng.random_sample(shape) * 10.0
+    if np.issubdtype(typ, np.complexfloating):
+        arr = arr + 1j * (rng.random_sample(shape) * 10.0)
     arr = arr.astype(typ)
     if fortran_order:
         arr = np.asfortranarray(arr)
@@ -153,13 +155,8 @@ all_numpy_types = set(
 )
 unsupported_numpy_types = set(
     [
-        np.csingle,
-        np.cdouble,
         np.clongdouble,
-        np.complex64,
-        np.complex128,
         np.longdouble,
-        complex,
     ]
 )
 rng = np.random.RandomState(12345)
@@ -259,6 +256,8 @@ def _get_type_and_shape_params():
     for device in ["cpu", "gpu"] if is_gds_supported() else ["cpu"]:
         for fortran_order in [False, True, None]:
             for dtype in all_numpy_types - unsupported_numpy_types:
+                if device == "gpu" and np.issubdtype(dtype, np.complexfloating):
+                    continue
                 for ndim in [0, 1, 2, rng.choice([3, 4])]:
                     if ndim <= 1 and fortran_order is not False:
                         continue
@@ -388,6 +387,23 @@ def test_unsupported_types(device, dtype):
             fortran_order,
             file_arg_type,
             cache_header_information,
+        )
+
+
+@params(np.complex64, np.complex128)
+def test_gpu_unsupported_complex_types(dtype):
+    if not is_gds_supported():
+        raise SkipTest("GDS is not supported on this platform")
+    with assert_raises(RuntimeError, glob="*complex*"):
+        _testimpl_types_and_shapes(
+            "gpu",
+            test_shapes[1],
+            dtype,
+            3,
+            2,
+            False,
+            "files",
+            False,
         )
 
 

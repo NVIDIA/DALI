@@ -1,4 +1,4 @@
-// Copyright (c) 2019-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,8 +18,12 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
-#include <utility>
+#include <bit>
+#include <charconv>
+#include <complex>
 #include <string>
+#include <string_view>
+#include <utility>
 #include "dali/pipeline/data/types.h"
 #include "dali/pipeline/data/dltensor.h"
 #include "dali/pipeline/operator/error_reporting.h"
@@ -55,6 +59,10 @@ static std::string FormatStrFromType(DALIDataType type) {
       return "=d";
     case DALI_BOOL:
      return "=?";
+    case DALI_COMPLEX64:
+      return "=Zf";
+    case DALI_COMPLEX128:
+      return "=Zd";
     case DALI_DATA_TYPE:
     case DALI_IMAGE_TYPE:
     case DALI_INTERP_TYPE:
@@ -102,6 +110,10 @@ static std::string FormatStrFromType(DALIDataType type) {
     return "=f";
   } else if (IsType<double>(type)) {
     return "=d";
+  } else if (IsType<std::complex<float>>(type)) {
+    return "=Zf";
+  } else if (IsType<std::complex<double>>(type)) {
+    return "=Zd";
   } else if (IsType<bool>(type)) {
     return "=?";
   } else if (IsType<float16>(type)) {
@@ -115,18 +127,60 @@ static std::string FormatStrFromType(DALIDataType type) {
   }
 }
 
-static const TypeInfo &TypeFromFormatStr(const std::string &format) {
-  char format_letter;
-  int format_number = -1;
-  if (format.size() == 1) {
-    format_letter = format[0];
-  } else if (format.size() > 1) {
-    format_letter = format[1];
-    if (format.size() > 2) {
-      format_number = std::stoi(format.substr(2));
-    }
+inline std::string ArrayInterfaceTypeStrFromType(DALIDataType type) {
+  switch (type) {
+    case DALI_COMPLEX64:
+      return "=c8";
+    case DALI_COMPLEX128:
+      return "=c16";
+    default:
+      return FormatStrFromType(type);
+  }
+}
+
+inline bool IsNativeByteOrder(char byte_order) {
+  if (byte_order == '@' || byte_order == '=') {
+    return true;
+  }
+  if constexpr (std::endian::native == std::endian::little) {
+    return byte_order == '<';
+  } else if constexpr (std::endian::native == std::endian::big) {
+    return byte_order == '>' || byte_order == '!';
   } else {
+    return false;
+  }
+}
+
+static const TypeInfo &TypeFromFormatStr(const std::string &format) {
+  std::string_view fmt = format;
+  bool is_native_byte_order = true;
+  if (!fmt.empty() &&
+      (fmt[0] == '@' || fmt[0] == '=' || fmt[0] == '<' || fmt[0] == '>' || fmt[0] == '!' ||
+       fmt[0] == '|')) {
+    is_native_byte_order = IsNativeByteOrder(fmt[0]);
+    fmt.remove_prefix(1);
+  }
+  if (fmt.empty()) {
     DALI_FAIL("Cannot create type for unknown format string: " + format);
+  }
+  if (fmt == "Zf" || fmt == "c8" || fmt == "Zd" || fmt == "c16") {
+    DALI_ENFORCE(
+        is_native_byte_order,
+        make_string("Non-native byte order is not supported for complex format string: ",
+                    format, "."));
+    static_assert(sizeof(std::complex<float>) == 8 && sizeof(std::complex<double>) == 16);
+    return (fmt == "Zf" || fmt == "c8") ? TypeTable::GetTypeInfo<std::complex<float>>()
+                                        : TypeTable::GetTypeInfo<std::complex<double>>();
+  }
+  char format_letter = fmt[0];
+  int format_number = -1;
+  if (fmt.size() > 1) {
+    const char *begin = fmt.data() + 1;
+    const char *end = fmt.data() + fmt.size();
+    auto [ptr, ec] = std::from_chars(begin, end, format_number);
+    if (ec != std::errc() || ptr != end || format_number < 0) {
+      DALI_FAIL("Cannot create type for unknown format string: " + format);
+    }
   }
 
   using sized_long = std::conditional_t<sizeof(long) == 4, int32_t, int64_t>;  // NOLINT
@@ -136,7 +190,10 @@ static const TypeInfo &TypeFromFormatStr(const std::string &format) {
 
   switch (format_letter) {
     case 'c':
-      return TypeTable::GetTypeInfo<char>();
+      if (format_number == -1) {
+        return TypeTable::GetTypeInfo<char>();
+      }
+      DALI_FAIL("Cannot create type for unknown format string: " + format);
     // type supported by cupy
     case 'u':
       if (format_number == -1 || format_number == sizeof(uint8_t)) {
