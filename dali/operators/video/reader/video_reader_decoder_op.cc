@@ -1094,14 +1094,15 @@ class VideoReaderDecoder
   }
 
   /**
-   * @brief Number of decode lanes: num_decoders if set; otherwise num_threads, capped at
-   * kLanesPerEngine per NVDEC engine on the GPU (one lane if the number of engines is unknown)
-   * and, if then no more than the batch size, lowered to as few as decode a full batch in as many
-   * rounds (see EvenSplitLanes). Never more than the samples decoded at once,
+   * @brief Number of decode lanes: num_decoders if set; otherwise num_threads, on the GPU capped
+   * at kLanesPerEngine per NVDEC engine (one lane if the number of engines is unknown) and, if then
+   * no more than the batch size, lowered to as few as decode a full batch in as many rounds (see
+   * EvenSplitLanes). Never more than the samples decoded at once,
    * batch_size * (prefetch_queue_depth + 1): extra lanes take samples of the batches ahead.
    *
-   * On the CPU, decoding is limited by the CPUs, which num_threads already sets: each lane decodes
-   * on a CPU, with its own libavcodec decoder and frame buffers.
+   * On the GPU, the lanes share the NVDEC engines, so fewer lanes cost little; on the CPU, each
+   * lane decodes on a CPU, with its own libavcodec decoder and frame buffers, so fewer lanes than
+   * num_threads would leave CPUs idle.
    */
   int NumLanes(const OpSpec &spec) {
     int batch_size = spec.GetArgument<int>("max_batch_size");
@@ -1113,9 +1114,9 @@ class VideoReaderDecoder
       if constexpr (std::is_same_v<Backend, GPUBackend>) {
         int engines = FramesDecoderGpu::NumEngines(spec.GetArgument<int>("device_id"));
         lanes = std::min(lanes, engines > 0 ? kLanesPerEngine * engines : 1);
+        if (lanes <= batch_size)
+          return EvenSplitLanes(lanes, batch_size);
       }
-      if (lanes <= batch_size)
-        return EvenSplitLanes(lanes, batch_size);
       return std::min(lanes, in_flight);
     }
     lanes = std::min(lanes, in_flight);
@@ -1765,9 +1766,9 @@ Otherwise, the number of values must match the number of channels in the video.)
 
 * ``0`` (default): Picked automatically: on the GPU, up to two decoders per NVDEC engine of the
   device (one decoder if the number of engines is unknown), on the CPU, one decoder per thread;
-  in both cases, no more than ``num_threads``. If that is no more than ``max_batch_size``, it is
-  lowered to the fewest decoders that decode a full batch in as many rounds: for example, 16
-  samples take 3 rounds on 7 decoders, as on 6.
+  in both cases, no more than ``num_threads``. On the GPU, if that is no more than
+  ``max_batch_size``, it is lowered to the fewest decoders that decode a full batch in as many
+  rounds: for example, 16 samples take 3 rounds on 7 decoders, as on 6.
 * A positive value sets the number of decoders.
 
 The number of decoders is never more than the samples decoded at once,
