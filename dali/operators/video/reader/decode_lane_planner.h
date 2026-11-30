@@ -52,8 +52,7 @@ struct LaneStart {
   // The frame it returns next (as FramesDecoderBase::NextFrameIdx) and, with an index, the last
   // picture it decoded (see FramesDecoderBase::PositionAt)
   FramesDecoderBase::DecodePosition pos = {-1, -1};
-  // The work of earlier batches that the lane may still be doing when the batch starts, beyond
-  // that of the lane with the least
+  // The work of earlier batches that the lane may still be doing when the batch starts
   int64_t backlog = 0;
 };
 

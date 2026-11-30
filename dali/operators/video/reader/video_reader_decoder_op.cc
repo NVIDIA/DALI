@@ -879,6 +879,7 @@ class VideoReaderDecoder
     auto batch = std::move(pending_.front());
     pending_.pop_front();
     WaitForBatch(*batch);  // after this, no lane uses the batch
+    planned_now_ = std::max(planned_now_, batch->planned_end);
     if (cancel_)  // the reader is being destroyed: nothing is published any more
       throw std::runtime_error("The video reader is being destroyed.");
     if (auto error = FirstError(*batch)) {
@@ -968,6 +969,7 @@ class VideoReaderDecoder
     std::vector<LanePosition> lane_start;  // where the plan expects each lane's decoder
     std::exception_ptr error;  // [P] reading, planning or queuing the batch failed
     int lanes_left = 0;  // [M] the lanes that have yet to do their part
+    int64_t planned_end = 0;  // [P] when every lane is done with it, on the planned clock
     // [M] the lanes' first error, by position in the batch, then by lane (whatever the timing)
     std::optional<SampleError> first_error;
     // [D] atomic, shared by the batch's lanes: the position of the first sample that failed so
@@ -992,7 +994,9 @@ class VideoReaderDecoder
     // [P] where the decoder is once the lane is done with the batches planned so far: the plans
     // are made from it, not from the decoder
     LanePosition planned;
-    int64_t backlog = 0;  // [P] see LaneStart::backlog
+    // [P] when the lane is done with the batches planned so far, on the planned clock (see
+    // planned_now_)
+    int64_t planned_end = 0;
     // [D] a sample failed or was skipped since the lane last opened a decoder: the decoder may
     // not be where the plan expects it
     bool failed = false;
@@ -1286,19 +1290,15 @@ class VideoReaderDecoder
         starts[l] = {pos.filename, FramesDecoderBase::PositionAt(*FileIndex(pos.filename),
                                                                  pos.next_frame)};
       }
-      starts[l].backlog = lanes_[l].backlog;
+      starts[l].backlog = std::max<int64_t>(lanes_[l].planned_end - planned_now_, 0);
     }
     PlanLanes(batch.plans, make_cspan(runs), make_cspan(starts), kOpenCost);
-    if (decode_ahead_ > 0) {
-      // A lane that is done with its part of a batch goes on to the next one: the work that one
-      // lane has more than another carries over to the next batch
-      int64_t least = std::numeric_limits<int64_t>::max();
-      for (size_t l = 0; l < lanes_.size(); l++) {
-        lanes_[l].backlog += batch.plans[l].load;
-        least = std::min(least, lanes_[l].backlog);
-      }
-      for (auto &lane : lanes_)
-        lane.backlog -= least;
+    // A lane starts its part of the batch once it is done with its earlier parts and the batch is
+    // queued (now); the batch is published once every lane is done with it
+    for (size_t l = 0; l < lanes_.size(); l++) {
+      int64_t &end = lanes_[l].planned_end;
+      end = std::max(end, planned_now_) + batch.plans[l].load;
+      batch.planned_end = std::max(batch.planned_end, end);
     }
     batch.lane_start.resize(lanes_.size());
     for (size_t l = 0; l < lanes_.size(); l++) {
@@ -1576,6 +1576,11 @@ class VideoReaderDecoder
   std::deque<std::unique_ptr<PendingBatch>> pending_;
   bool release_idle_decoders_ = false;  // see InitLanes
   int decode_ahead_ = 0;  // the batches read and decoded ahead of the one being published
+  // [P] On a clock of the lanes' planned work (LanePlan::load): when the last batch published was
+  // done. A batch is queued then, so a lane's backlog is the planned work it has left at that
+  // point: at most its parts of the batches still pending, none if it was idle. (A slow consumer
+  // only makes the real backlog smaller.)
+  int64_t planned_now_ = 0;
   bool read_failed_ = false;  // reading or planning a batch failed: no batch is read after it
   // Set by the destructor, or by Prefetch when a batch fails: the lanes skip the samples they have
   // not started, and Prefetch publishes nothing more
