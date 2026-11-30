@@ -980,9 +980,9 @@ class VideoReaderDecoder
   /**
    * @brief A decoder with its own thread (with more than one lane) and stream.
    *
-   * A lane keeps its decoder while consecutive samples come from the same file, so that they
-   * are decoded without seeking, and decodes on its own stream, so that lanes do not wait for
-   * each other's work. Which samples a lane decodes is decided before decoding starts, from the
+   * A lane keeps its decoder while consecutive samples come from the same file (and while idle,
+   * with more lanes than max_batch_size), so that they are decoded without seeking, and decodes
+   * on its own stream, so that lanes do not wait for each other's work. Which samples a lane decodes is decided before decoding starts, from the
    * samples alone, so a decoder's history (and with it, the output) never depends on thread
    * timing. A lane does its parts of the batches in the order they are read.
    */
@@ -1125,8 +1125,9 @@ class VideoReaderDecoder
 
   void InitLanes(const OpSpec &spec) {
     lanes_.resize(NumLanes(spec));
-    // With more lanes than samples in a batch, some lanes are idle in every batch: they keep their
-    // decoders, so that a later batch can continue where they are
+    // With more lanes than max_batch_size, some lanes are idle in every batch by design: they keep
+    // their decoders, so that a later batch can continue where they are. Otherwise, a lane is idle
+    // only now and then, and releases its decoder (and its frame buffers).
     int batch_size = spec.GetArgument<int>("max_batch_size");
     release_idle_decoders_ = lanes_.size() > 1 && static_cast<int>(lanes_.size()) <= batch_size;
     // With more than one lane: prefetch_queue_depth batches are read and decoded ahead of the one
@@ -1275,7 +1276,7 @@ class VideoReaderDecoder
 
   /**
    * @brief Assigns the runs to lanes (see PlanLanes), from where the lanes' earlier batches leave
-   * their decoders. A lane without runs releases its decoder.
+   * their decoders. A lane without runs releases its decoder if release_idle_decoders_.
    */
   void AssignRuns(PendingBatch &batch) {
     std::vector<PlannedRun> runs;
@@ -1773,8 +1774,8 @@ Otherwise, the number of values must match the number of channels in the video.)
 
 The number of decoders is never more than the samples decoded at once,
 ``max_batch_size * (prefetch_queue_depth + 1)``, since extra decoders would be idle. Decoders
-beyond ``max_batch_size`` take samples of the batches decoded ahead, each from a keyframe: e.g.
-with ``batch_size=1`` and ``prefetch_queue_depth=3``, up to 4 decoders read one video. Every
+beyond ``max_batch_size`` take samples of the batches decoded ahead: e.g. with
+``max_batch_size=1`` and ``prefetch_queue_depth=3``, up to 4 decoders read one video. Every
 decoder has its own frame buffers, so the memory used grows with the number of decoders. On the
 CPU, the decoders run on the reader's own threads (one per decoder), alongside the
 ``num_threads`` threads that run the pipeline's other CPU operators, and each keeps its frame
