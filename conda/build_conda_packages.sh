@@ -48,6 +48,13 @@ fi
 
 echo "Using nvidia-dali-python-feedstock at $(git rev-parse HEAD)"
 
+# Replace values conda-forge bumps on every release/rebuild with the placeholders the patch expects
+sed -i -E \
+  -e 's/^(\s*version: )".*"/\1"@VERSION@"/' \
+  -e 's/^(\s*number: ).*/\1@BUILD_NUMBER@/' \
+  -e 's/^(\s*sha256: ).*/\1@SHA256@/' \
+  recipe/recipe.yaml
+
 # Adapt the current feedstock for building from the local DALI checkout. The patch removes
 # release-tarball-only sources and patches, clears vendored include directories before the
 # feedstock creates conda include symlinks and enables DALI's conda build configuration.

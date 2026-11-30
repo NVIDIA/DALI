@@ -51,7 +51,7 @@ index 675c252..78d6591 100644
  # TODO: Update package pinnings in conda_build_config for every release
  schema_version: 1
  context:
--  version: "2.4.0"
+-  version: "@VERSION@"
 +  dali_version: ${{ env.get("DALI_VERSION") }}
 +  dali_build_flavor: ${{ env.get("NVIDIA_DALI_BUILD_FLAVOR", default="") }}
 +  dali_timestamp: ${{ env.get("DALI_TIMESTAMP", default="") }}
@@ -64,18 +64,18 @@ index 675c252..78d6591 100644
  
  source:
    - url: https://github.com/NVIDIA/DALI/archive/refs/tags/v${{ version }}.tar.gz
--    sha256: 1bf98d3532fee5345a93bdf3dc1167820ba4d3f4e98697b899d5d5a09a8a069f
+-    sha256: @SHA256@
      patches:
        - patches/0007-BLD-Use-pre-build-cvcuda-instead-of-submodule.patch
 -  - url: https://github.com/cocodataset/cocoapi/archive/8c9bcc3cf640524c4c20a9c40e89cb6a2f2fa0e9.tar.gz
--    sha256: 4dd3450bab2287d1c1b271cf4a1420db05294194f0ad9af4e3af592d6f2b4410
+-    sha256: @SHA256@
 -    target_directory: third_party/cocoapi
 -  - url: https://github.com/JanuszL/ffts/archive/6ef8d818f46f679c95110ab199ae915fb04bfef5.tar.gz
--    sha256: 1d157157828ce1c85d0a43a6de312ce168b3c5dc1223c6ad3f02e074c3806c15
+-    sha256: @SHA256@
 -    target_directory: third_party/ffts
  
  build:
--  number: 3
+-  number: @BUILD_NUMBER@
 +  number: ${{ build_number }}
    skip:
      - cuda_compiler_version == "None"
