@@ -547,20 +547,18 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
                  << " with " << sequence_len_ << " frames" << std::endl;
         samples_.emplace_back(std::move(s));
       } else {
-        // The constructor checked that stride_ * sequence_len_ fits in int.
-        const int full_seq_stride = stride_ * sequence_len_;
+        const int64_t full_seq_stride = static_cast<int64_t>(stride_) * sequence_len_;
         // A sample ends full_seq_stride frames after its start, possibly past INT_MAX (its start
         // is a frame of the range, so the start itself fits in int).
         auto add_sample = [&](int64_t start) {
-          int end;
-          const bool overflow =
-              __builtin_add_overflow(static_cast<int>(start), full_seq_stride, &end);
+          const bool overflow = start + full_seq_stride > std::numeric_limits<int>::max();
           DALI_ENFORCE(!overflow,
                        make_string("Sequence starting at frame ", start, " of \"", entry.filename,
                                    "\" would end past frame ", std::numeric_limits<int>::max(),
                                    ", which exceeds the supported frame index range. Reduce "
                                    "stride or sequence_length."));
-          samples_.emplace_back(&entry, static_cast<int>(start), end, stride_);
+          samples_.emplace_back(&entry, static_cast<int>(start),
+                                static_cast<int>(start + full_seq_stride), stride_);
         };
         // A sequence only needs its last frame to exist: it spans
         // (sequence_length - 1) * stride + 1 frames, not stride * sequence_length (as in the legacy
