@@ -1001,8 +1001,22 @@ class VideoReaderDecoder
     std::thread thread;
   };
 
-  // Planning costs, in pictures decoded: opening a decoder (or resetting it, which reopens the
-  // file) costs about as much as decoding a few pictures
+  // What the planner (PlanLanes) charges for opening a decoder, or resetting one (which reopens
+  // the file), in its unit of work: pictures (see FramesDecoderBase::DecodeWork). It stands for
+  // the work of an opening besides its pictures: opening and probing the file and, for a new
+  // decoder, setting it up. The pictures from the keyframe to the first frame wanted are counted
+  // separately, as pictures.
+  //
+  // It weighs keeping a decoder against balancing the lanes. The planner gives each run to the
+  // lane that would be done first (its backlog, plus its work in the batch so far, plus the
+  // run's), so a run that continues where a lane's decoder is goes to a lane that must open the
+  // file only if that lane is done sooner even with this cost added. E.g. for a run that starts at
+  // a keyframe (the same pictures either way), when the lane holding the file has at least this
+  // much more work queued than another.
+  //
+  // It is a tuning constant, not a measured time. It changes only which lane decodes what, never
+  // the output: each lane decodes the frames asked for from wherever its decoder is. 16 was picked
+  // by throughput on the video reader's benchmark: 32 and 64 were no better.
   static constexpr int64_t kOpenCost = 16;
 
   // GPU: the most decode lanes picked automatically per NVDEC engine. An engine decodes for several

@@ -147,7 +147,8 @@ DLL_PUBLIC int EvenSplitLanes(int max_lanes, int batch_size);
  * @param plans      the plan of every lane (resized to the number of lanes)
  * @param runs       the runs of the batch; each with an index, and its frames within it
  * @param lanes      where the lanes' decoders are; at least one lane if there are runs
- * @param open_cost  the work of opening a decoder, in pictures
+ * @param open_cost  the work of opening or resetting a decoder besides its pictures, in pictures
+ *                   (the reader's is VideoReaderDecoder::kOpenCost, which says how it is used)
  */
 DLL_PUBLIC void PlanLanes(std::vector<LanePlan> &plans, span<const PlannedRun> runs,
                           span<const LaneStart> lanes, int64_t open_cost);

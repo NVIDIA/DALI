@@ -37,6 +37,8 @@ namespace dali {
 
 namespace {
 
+// The cost of opening a decoder passed to PlanLanes, in pictures; the reader's value (see
+// VideoReaderDecoder::kOpenCost), though the tests only need it to be fixed
 constexpr int64_t kOpenCost = 16;
 
 // An index of `num_frames` frames in decoding order, with a keyframe every `gop` frames
