@@ -37,8 +37,7 @@ namespace dali {
 
 namespace {
 
-// The cost of opening a decoder passed to PlanLanes, in pictures; the reader's value (see
-// VideoReaderDecoder::kOpenCost), though the tests only need it to be fixed
+// open_cost passed to PlanLanes: the reader's value (VideoReaderDecoder::kOpenCost)
 constexpr int64_t kOpenCost = 16;
 
 // An index of `num_frames` frames in decoding order, with a keyframe every `gop` frames
@@ -452,6 +451,11 @@ TEST(DecodeLanePlannerTest, Backlog) {
   plans = Plan(batch, {{}, held});
   EXPECT_EQ(plans[1].runs, std::vector<int>({0}));
   EXPECT_EQ(plans[1].load, 30);  // the load is the batch's work, without the backlog
+  // on a tie, the lane that adds the least work: the one that continues the run
+  held.backlog = kOpenCost;
+  plans = Plan(batch, {{}, held});
+  EXPECT_EQ(plans[1].runs, std::vector<int>({0}));
+  EXPECT_EQ(plans[1].load, 30);
   // and a lane without a decoder gets it once the busy lane would finish later
   held.backlog = kOpenCost + 1;
   plans = Plan(batch, {{}, held});

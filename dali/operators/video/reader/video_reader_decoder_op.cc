@@ -1001,22 +1001,12 @@ class VideoReaderDecoder
     std::thread thread;
   };
 
-  // What the planner (PlanLanes) charges for opening a decoder, or resetting one (which reopens
-  // the file), in its unit of work: pictures (see FramesDecoderBase::DecodeWork). It stands for
-  // the work of an opening besides its pictures: opening and probing the file and, for a new
-  // decoder, setting it up. The pictures from the keyframe to the first frame wanted are counted
-  // separately, as pictures.
-  //
-  // It weighs keeping a decoder against balancing the lanes. The planner gives each run to the
-  // lane that would be done first (its backlog, plus its work in the batch so far, plus the
-  // run's), so a run that continues where a lane's decoder is goes to a lane that must open the
-  // file only if that lane is done sooner even with this cost added. E.g. for a run that starts at
-  // a keyframe (the same pictures either way), when the lane holding the file has at least this
-  // much more work queued than another.
-  //
-  // It is a tuning constant, not a measured time. It changes only which lane decodes what, never
-  // the output: each lane decodes the frames asked for from wherever its decoder is. 16 was picked
-  // by throughput on the video reader's benchmark: 32 and 64 were no better.
+  // PlanLanes' cost of opening or resetting a decoder (opening and probing the file, setting up a
+  // new decoder), in pictures (see FramesDecoderBase::DecodeWork), on top of the pictures from the
+  // keyframe. A run leaves the lane whose decoder holds its file only if another lane finishes
+  // sooner even with this added: for a run starting at a keyframe, when that lane has more than
+  // this much more work queued. A tuning constant that never changes the output; 16 was picked by
+  // throughput on the video reader benchmark (32 and 64 were no better).
   static constexpr int64_t kOpenCost = 16;
 
   // GPU: the most decode lanes picked automatically per NVDEC engine. An engine decodes for several
@@ -1100,20 +1090,18 @@ class VideoReaderDecoder
   }
 
   /**
-   * @brief Number of decode lanes: num_decoders or, when it is 0, num_threads, capped at
-   * kLanesPerEngine per NVDEC engine on the GPU (one lane if the number of engines is unknown),
-   * then lowered to as few as decode a full batch in as many rounds (see EvenSplitLanes) when
-   * that is no more than the batch size. Never more than the samples decoded at once: the batch
-   * being published and the prefetch_queue_depth batches ahead of it. So with a small batch (e.g.
-   * one video read with batch size 1), the lanes take the samples of the batches ahead.
+   * @brief Number of decode lanes: num_decoders if set; otherwise num_threads, capped at
+   * kLanesPerEngine per NVDEC engine on the GPU (one lane if the number of engines is unknown)
+   * and, if then no more than the batch size, lowered to as few as decode a full batch in as many
+   * rounds (see EvenSplitLanes). Never more than the samples decoded at once,
+   * batch_size * (prefetch_queue_depth + 1): extra lanes take samples of the batches ahead.
    *
    * On the CPU, decoding is limited by the CPUs, which num_threads already sets: each lane decodes
    * on a CPU, with its own libavcodec decoder and frame buffers.
    */
   int NumLanes(const OpSpec &spec) {
     int batch_size = spec.GetArgument<int>("max_batch_size");
-    // With more than one lane, the batch being published and prefetch_queue_depth batches ahead
-    // of it are decoded at once: a lane can take a sample of a later batch
+    // the batch being published and the ones decoded ahead
     int in_flight = batch_size * (spec.GetArgument<int>("prefetch_queue_depth") + 1);
     int lanes = spec.GetArgument<int>("num_decoders");
     if (lanes == 0) {
@@ -1625,8 +1613,7 @@ being returned, so up to ``prefetch_queue_depth`` more batches of decoded sample
 
 Raising ``prefetch_queue_depth`` (default 1) keeps the decoders busy: a decoder that is done
 starts on a later batch instead of waiting for the slowest one. This needs more than one decoder
-(see `num_decoders`, never more than ``max_batch_size``): with one decoder, for example with
-``max_batch_size=1``, no batch is decoded ahead. It helps most with consecutive samples of a file
+(see `num_decoders`): with one decoder, no batch is decoded ahead. It helps most with consecutive samples of a file
 read in order and with small batches; with large batches, the gain is smaller. Each extra batch
 ahead holds one more batch of decoded frames (``batch_size * sequence_length`` frames) in memory.
 
@@ -1779,12 +1766,12 @@ Otherwise, the number of values must match the number of channels in the video.)
 * A positive value sets the number of decoders.
 
 The number of decoders is never more than the samples decoded at once,
-``max_batch_size * (prefetch_queue_depth + 1)``, since extra decoders would be idle. With more
-decoders than ``max_batch_size``, the decoders take the samples of the batches decoded ahead: for
-example, one video read with ``batch_size=1`` and ``prefetch_queue_depth=3`` is decoded by up to 4
-decoders, each starting at a keyframe. Every decoder has its own frame buffers, so the memory used grows with the number of
-decoders. On the CPU, the decoders run on the reader's own threads (one per decoder), alongside
-the ``num_threads`` threads that run the pipeline's other CPU operators, and each keeps its frame
+``max_batch_size * (prefetch_queue_depth + 1)``, since extra decoders would be idle. Decoders
+beyond ``max_batch_size`` take samples of the batches decoded ahead, each from a keyframe: e.g.
+with ``batch_size=1`` and ``prefetch_queue_depth=3``, up to 4 decoders read one video. Every
+decoder has its own frame buffers, so the memory used grows with the number of decoders. On the
+CPU, the decoders run on the reader's own threads (one per decoder), alongside the
+``num_threads`` threads that run the pipeline's other CPU operators, and each keeps its frame
 buffers in host memory: with a large ``num_threads``, set ``num_decoders`` to limit the threads and
 the memory the reader uses.)code",
                     0)

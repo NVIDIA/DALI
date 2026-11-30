@@ -218,6 +218,7 @@ void PlanLanes(std::vector<LanePlan> &plans, span<const PlannedRun> runs,
     const auto &run = runs[r];
     int best = 0;
     int64_t best_end = std::numeric_limits<int64_t>::max();
+    int64_t best_delta = 0;
     bool best_spare = false;
     DecodeWork best_work;
     for (int l = 0; l < num_lanes; l++) {
@@ -237,18 +238,18 @@ void PlanLanes(std::vector<LanePlan> &plans, span<const PlannedRun> runs,
         work = FileWork(runs, lanes[l], make_cspan(candidate));
         delta = Cost(work, open_cost) - (group ? Cost(group->work, open_cost) : 0);
       }
-      // the lane is busy with its backlog first: a run that continues where a busy lane's
-      // decoder is can go to another lane, if opening a decoder there costs less than the wait
+      // the lane does its backlog first
       int64_t end = lanes[l].backlog + plans[l].load + delta;
       // on a tie, not a lane whose decoder a run left in the batch may continue on, then the lane
-      // with the least backlog
+      // that adds the least work
       bool spare = pending[l] == 0 || Holds(lanes[l], run.filename);
       bool better = end < best_end;
       if (end == best_end)
-        better = spare != best_spare ? spare : lanes[l].backlog < lanes[best].backlog;
+        better = spare != best_spare ? spare : delta < best_delta;
       if (better) {
         best = l;
         best_end = end;
+        best_delta = delta;
         best_spare = spare;
         best_work = work;
         best_runs = candidate;
