@@ -1760,9 +1760,9 @@ Otherwise, the number of values must match the number of channels in the video.)
 
 * ``0`` (default): Picked automatically: on the GPU, up to two decoders per NVDEC engine of the
   device (one decoder if the number of engines is unknown), on the CPU, one decoder per thread;
-  in both cases, no more than ``num_threads``. The number is then lowered to the fewest decoders
-  that decode a full batch in as many rounds: for example, 16 samples take 3 rounds on 7
-  decoders, as on 6.
+  in both cases, no more than ``num_threads``. If that is no more than ``max_batch_size``, it is
+  lowered to the fewest decoders that decode a full batch in as many rounds: for example, 16
+  samples take 3 rounds on 7 decoders, as on 6.
 * A positive value sets the number of decoders.
 
 The number of decoders is never more than the samples decoded at once,
