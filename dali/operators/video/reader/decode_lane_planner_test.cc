@@ -451,13 +451,9 @@ TEST(DecodeLanePlannerTest, Backlog) {
   plans = Plan(batch, {{}, held});
   EXPECT_EQ(plans[1].runs, std::vector<int>({0}));
   EXPECT_EQ(plans[1].load, 30);  // the load is the batch's work, without the backlog
-  // on a tie, the lane that adds the least work: the one that continues the run
+  // and a lane without a decoder gets it once the busy lane would finish no sooner (on a tie, the
+  // lane with the least backlog)
   held.backlog = kOpenCost;
-  plans = Plan(batch, {{}, held});
-  EXPECT_EQ(plans[1].runs, std::vector<int>({0}));
-  EXPECT_EQ(plans[1].load, 30);
-  // and a lane without a decoder gets it once the busy lane would finish later
-  held.backlog = kOpenCost + 1;
   plans = Plan(batch, {{}, held});
   EXPECT_EQ(plans[0].runs, std::vector<int>({0}));
   EXPECT_EQ(plans[0].load, 30 + kOpenCost);

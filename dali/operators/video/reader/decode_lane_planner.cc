@@ -218,7 +218,6 @@ void PlanLanes(std::vector<LanePlan> &plans, span<const PlannedRun> runs,
     const auto &run = runs[r];
     int best = 0;
     int64_t best_end = std::numeric_limits<int64_t>::max();
-    int64_t best_delta = 0;
     bool best_spare = false;
     DecodeWork best_work;
     for (int l = 0; l < num_lanes; l++) {
@@ -241,15 +240,14 @@ void PlanLanes(std::vector<LanePlan> &plans, span<const PlannedRun> runs,
       // the lane does its backlog first
       int64_t end = lanes[l].backlog + plans[l].load + delta;
       // on a tie, not a lane whose decoder a run left in the batch may continue on, then the lane
-      // that adds the least work
+      // with the least backlog
       bool spare = pending[l] == 0 || Holds(lanes[l], run.filename);
       bool better = end < best_end;
       if (end == best_end)
-        better = spare != best_spare ? spare : delta < best_delta;
+        better = spare != best_spare ? spare : lanes[l].backlog < lanes[best].backlog;
       if (better) {
         best = l;
         best_end = end;
-        best_delta = delta;
         best_spare = spare;
         best_work = work;
         best_runs = candidate;
