@@ -199,10 +199,6 @@ def make_video(width, height, codec="libx264", num_frames=8, container_format="m
     return bytearray(encoded.getvalue())
 
 
-def make_h264_video(width, height, num_frames=8):
-    return make_video(width, height, "libx264", num_frames)
-
-
 def set_mp4_container_size(data, width, height):
     """Rewrites the size in the sample entry. The size in the SPS is not changed."""
     stsd = data.index(b"stsd")
@@ -361,29 +357,44 @@ def test_video_no_timestamps_in_first_packets_input():
 
 
 @params(
-    # a pure left/top crop is ignored by NVDEC: the full frame is output
-    ("crop_left=64:crop_top=8", (240, 320)),
-    # of a mixed crop, the right and bottom one is applied and the left and top one is not
-    ("crop_left=16:crop_right=16:crop_top=8:crop_bottom=8", (232, 304)),
+    "crop_left=64:crop_top=8",
+    "crop_left=16:crop_right=16:crop_top=8:crop_bottom=8",
 )
-def test_video_left_top_crop_is_not_supported(crop_options, expected_size):
-    """Documents the limitation: NVDEC does not report the left and top crop of the stream.
+def test_video_left_top_crop(crop_options):
+    """The left and top crop of the stream is applied or not depending on the NVDEC parser of the
+    driver: some versions report a display area that starts at the top-left corner of the picture
+    (only the right and bottom crop is applied), others report the whole crop. Either is accepted,
+    as long as the output is that part of the picture and all the operators agree.
 
-    The crop is rewritten in the SPS only, so the pictures are those of the original stream: the
-    output is the top-left part of its frames, of the expected size."""
+    The crop is rewritten in the SPS only, so the pictures are those of the original stream."""
     skip_if_m60()
-    original = make_h264_video(320, 240)
+    original = make_video(320, 240, "libx264")
     full_frames = decode_with_pyav(io.BytesIO(bytes(original)))
     assert full_frames.shape[1:] == (240, 320, 3), full_frames.shape
-    reference = full_frames[:, : expected_size[0], : expected_size[1]]
+    crop = dict.fromkeys(("left", "right", "top", "bottom"), 0)
+    for option in crop_options.split(":"):
+        name, value = option.split("=")
+        crop[name.removeprefix("crop_")] = int(value)
+    bottom, right = 240 - crop["bottom"], 320 - crop["right"]
+    candidates = {
+        "right and bottom crop only": full_frames[:, :bottom, :right],
+        "whole crop": full_frames[:, crop["top"] : bottom, crop["left"] : right],
+    }
     data = recrop_with_ffmpeg(original, crop_options)
     path = write_video(data, ".mp4")
     try:
+        applied = set()
         for reader in READERS:
-            output = read_video_gpu(path, len(reference), reader)
-            assert output.shape == reference.shape, (reader, output.shape, reference.shape)
-            diff = np.abs(output.astype(int) - reference.astype(int)).mean()
-            assert diff < 2.0, (reader, diff)
+            output = read_video_gpu(path, len(full_frames), reader)
+            matches = [
+                name
+                for name, reference in candidates.items()
+                if output.shape == reference.shape
+                and np.abs(output.astype(int) - reference.astype(int)).mean() < 2.0
+            ]
+            assert matches, (reader, output.shape)
+            applied.update(matches)
+        assert len(applied) == 1, applied
     finally:
         os.remove(path)
 

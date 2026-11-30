@@ -526,9 +526,11 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
    * @brief Asks the NVDEC parser for the size of the pictures in the stream and, if it differs
    *        from the one in the container, uses it as the size of the output.
    *
-   * The parser applies the right and bottom crop of the SPS, but ignores the left and top one: a
-   * stream with a left or top crop is decoded to the full frame (a pure left/top crop gives the
-   * uncropped size) and, with a mixed crop, to a frame cropped on the right and the bottom only.
+   * Whether the left and top crop of the SPS is applied depends on the NVDEC parser of the driver:
+   * some versions report a display area that starts at the top-left corner of the picture, so a
+   * stream with a left or top crop is cropped on the right and the bottom only (a pure left/top
+   * crop gives the uncropped size); others report the whole crop. The decoder uses the display
+   * area that the parser reports, so the output is that part of the picture either way.
    * The position of the file is restored to the first packet.
    */
   void ProbeDisplaySize();

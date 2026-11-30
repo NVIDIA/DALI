@@ -618,47 +618,12 @@ int FramesDecoderGpu::NumDecodeSurfaces(const CUVIDEOFORMAT &video_format) {
   return video_format.min_num_decode_surfaces + kDisplayDelay + kSpareDecodeSurfaces;
 }
 
+namespace {
+
 // The codecs for which the size of the output is taken from the NVDEC parser.
-static bool IsProbedCodec(AVCodecID codec_id) {
+bool IsProbedCodec(AVCodecID codec_id) {
   return codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC;
 }
-
-void FramesDecoderGpu::InitGpuDecoder(CUVIDEOFORMAT *video_format) {
-  // The parser calls this again when the format of the stream changes, so this is checked for
-  // every format, also when the decoder already exists.
-  int area_width = video_format->display_area.right - video_format->display_area.left;
-  int area_height = video_format->display_area.bottom - video_format->display_area.top;
-  // Other codecs keep the size from the container, as they did before the probe was added.
-  if (IsProbedCodec(codec_params_->codec_id) &&
-      (area_width != Width() || area_height != Height())) {
-    throw std::runtime_error(make_string(
-        "The size of the pictures decoded by NVDEC (", area_width, "x", area_height,
-        ") differs from the size determined when the file \"", Filename(), "\" was opened (",
-        Width(), "x", Height(), "). The crop of the stream may differ from the size declared by "
-        "the container, or the size could not be determined. Note that the left and top crop "
-        "of the stream is not supported."));
-  }
-  if (!nvdecode_state_->decoder) {
-    if (image_type_ == DALI_RGB) {
-      bool is_full_range = IsFullRange(video_format);
-      if (IsBT709(video_format)) {
-        conversion_type_ = is_full_range
-                               ? VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB_BT709_FULL_RANGE
-                               : VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB_BT709;
-      } else {
-        conversion_type_ = is_full_range ? VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB_FULL_RANGE
-                                         : VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB;
-      }
-    } else {
-      conversion_type_ = VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_UPSAMPLE;
-    }
-    CUVIDEOFORMAT format = *video_format;
-    format.min_num_decode_surfaces = NumDecodeSurfaces(*video_format);
-    nvdecode_state_->decoder = frame_dec_gpu_impl::NVDECCache::GetDecoderFromCache(&format);
-  }
-}
-
-namespace {
 
 void SetSequenceHeader(CUVIDEOFORMATEX &parser_extinfo, const AVCodecParameters *codec_params) {
   if (codec_params->extradata_size > 0) {
@@ -685,7 +650,46 @@ int IgnoreDisplay(void *, CUVIDPARSERDISPINFO *) {
   return 1;
 }
 
+bool IsSamePacket(const AVPacket *a, const AVPacket *b) {
+  return a->stream_index == b->stream_index && a->pts == b->pts && a->dts == b->dts &&
+         a->pos == b->pos && a->size == b->size && memcmp(a->data, b->data, a->size) == 0;
+}
+
 }  // namespace
+
+void FramesDecoderGpu::InitGpuDecoder(CUVIDEOFORMAT *video_format) {
+  // The parser calls this again when the format of the stream changes, so this is checked for
+  // every format, also when the decoder already exists.
+  int area_width = video_format->display_area.right - video_format->display_area.left;
+  int area_height = video_format->display_area.bottom - video_format->display_area.top;
+  // Other codecs keep the size from the container, as they did before the probe was added.
+  if (IsProbedCodec(codec_params_->codec_id) &&
+      (area_width != Width() || area_height != Height())) {
+    throw std::runtime_error(make_string(
+        "The size of the pictures decoded by NVDEC (", area_width, "x", area_height,
+        ") differs from the size determined when the file \"", Filename(), "\" was opened (",
+        Width(), "x", Height(), "). The crop of the stream may differ from the size declared by "
+        "the container, or the size could not be determined."));
+  }
+  if (!nvdecode_state_->decoder) {
+    if (image_type_ == DALI_RGB) {
+      bool is_full_range = IsFullRange(video_format);
+      if (IsBT709(video_format)) {
+        conversion_type_ = is_full_range
+                               ? VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB_BT709_FULL_RANGE
+                               : VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB_BT709;
+      } else {
+        conversion_type_ = is_full_range ? VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB_FULL_RANGE
+                                         : VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB;
+      }
+    } else {
+      conversion_type_ = VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_UPSAMPLE;
+    }
+    CUVIDEOFORMAT format = *video_format;
+    format.min_num_decode_surfaces = NumDecodeSurfaces(*video_format);
+    nvdecode_state_->decoder = frame_dec_gpu_impl::NVDECCache::GetDecoderFromCache(&format);
+  }
+}
 
 bool FramesDecoderGpu::ReadSelectedStreamPacket(AVPacket *packet) {
   while (av_read_frame(ctx_, packet) >= 0) {
@@ -695,15 +699,6 @@ bool FramesDecoderGpu::ReadSelectedStreamPacket(AVPacket *packet) {
   }
   return false;
 }
-
-namespace {
-
-bool IsSamePacket(const AVPacket *a, const AVPacket *b) {
-  return a->stream_index == b->stream_index && a->pts == b->pts && a->dts == b->dts &&
-         a->pos == b->pos && a->size == b->size && memcmp(a->data, b->data, a->size) == 0;
-}
-
-}  // namespace
 
 bool FramesDecoderGpu::RewindToFirstPacket(const AVPacket *first) {
   // A seek can succeed and still land after the first packet (e.g. when the first packets have
@@ -790,8 +785,9 @@ void FramesDecoderGpu::ProbeDisplaySize() {
     DALI_WARN_ONCE(make_string(
         "NVDEC reports a picture size of ", width, "x", height, " for \"", Filename(),
         "\", larger than the ", Width(), "x", Height(), " declared by the container. This can "
-        "happen when the stream has a left or top crop, which is not supported. The size "
-        "reported by NVDEC is used. Only the first such file is reported."));
+        "happen when the stream has a left or top crop, which the NVDEC parser of some "
+        "drivers does not apply. The size reported by NVDEC is used. Only the first such file "
+        "is reported."));
   }
   SetDisplaySize(width, height);
 }
