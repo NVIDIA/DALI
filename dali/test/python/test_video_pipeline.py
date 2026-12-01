@@ -24,7 +24,7 @@ import numpy as np
 import tempfile
 from test_utils import check_output_pattern, skip_if_m60
 
-from nose_utils import assert_raises, raises
+from nose_utils import assert_raises, assert_warns
 
 VIDEO_DIRECTORY = "/tmp/video_files"
 PLENTY_VIDEO_DIRECTORY = "/tmp/many_video_files"
@@ -56,7 +56,6 @@ class VideoPipe(Pipeline):
         step=-1,
         device_id=0,
         num_shards=1,
-        dtype=types.FLOAT,
         sequence_length=COUNT,
     ):
         super().__init__(batch_size, num_threads=2, device_id=device_id, seed=12)
@@ -67,9 +66,7 @@ class VideoPipe(Pipeline):
             shard_id=0,
             num_shards=num_shards,
             random_shuffle=shuffle,
-            normalized=True,
             image_type=types.YCbCr,
-            dtype=dtype,
             step=step,
             stride=stride,
         )
@@ -135,31 +132,41 @@ def test_wrong_length_sequence_videopipeline():
         pipe.build()
 
 
-def check_videopipeline_supported_type(dtype):
-    pipe = VideoPipe(batch_size=BATCH_SIZE, data=VIDEO_FILES, dtype=dtype)
-    for i in range(ITER):
-        _ = pipe.run()
-    del pipe
+def check_deprecated_argument(arg_name, value):
+    @pipeline_def(batch_size=BATCH_SIZE, num_threads=2, device_id=0)
+    def pipe_with_argument():
+        return fn.readers.video(
+            device="gpu", filenames=VIDEO_FILES, sequence_length=COUNT, **{arg_name: value}
+        )
+
+    # Deprecated, but still working until the legacy reader is removed
+    with assert_warns(DeprecationWarning, glob=f"*`{arg_name}`*"):
+        pipe = pipe_with_argument()
+    pipe.run()
 
 
-@raises(RuntimeError, glob="Data type must be FLOAT or UINT8")
-def check_videopipeline_unsupported_type(dtype):
-    pipe = VideoPipe(batch_size=BATCH_SIZE, data=VIDEO_FILES, dtype=dtype)
-    pipe.build()
+def test_deprecated_arguments():
+    for arg_name, value in [
+        ("dtype", types.FLOAT),
+        ("normalized", True),
+        ("additional_decode_surfaces", 2),
+    ]:
+        yield check_deprecated_argument, arg_name, value
 
 
-SUPPORTED_TYPES = [types.DALIDataType.FLOAT, types.DALIDataType.UINT8]
-ALL_TYPES = list(types.DALIDataType.__members__.values())
+def test_video_resize_unsupported_dtype():
+    @pipeline_def(batch_size=BATCH_SIZE, num_threads=2, device_id=0)
+    def pipe():
+        return fn.readers.video_resize(
+            device="gpu",
+            filenames=VIDEO_FILES,
+            sequence_length=COUNT,
+            resize_x=100,
+            dtype=types.INT32,
+        )
 
-
-def test_simple_videopipeline_supported_types():
-    for type in SUPPORTED_TYPES:
-        yield check_videopipeline_supported_type, type
-
-
-def test_simple_videopipeline_not_supported_types():
-    for type in set(ALL_TYPES) - set(SUPPORTED_TYPES):
-        yield check_videopipeline_unsupported_type, type
+    with assert_raises(RuntimeError, glob="Data type must be FLOAT or UINT8"):
+        pipe().build()
 
 
 def test_file_list_videopipeline():

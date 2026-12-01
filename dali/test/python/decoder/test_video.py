@@ -589,8 +589,6 @@ def test_full_range_video(filename, reference):
             filenames=[get_dali_extra_path() + f"/db/video/full_dynamic_range/{filename}"],
             sequence_length=1,
             initial_fill=10,
-            normalized=False,
-            dtype=types.UINT8,
         )
         return videos
 

@@ -18,8 +18,8 @@ import nvidia.dali.types as types
 @pipeline_def
 def create_video_reader_pipeline(sequence_length, files, crop_size):
     images = fn.readers.video(device="gpu", filenames=files, sequence_length=sequence_length,
-                              normalized=False, random_shuffle=True, image_type=types.RGB,
-                              dtype=types.UINT8, initial_fill=16, pad_last_batch=True, name="Reader")
+                              random_shuffle=True, image_type=types.RGB,
+                              initial_fill=16, pad_last_batch=True, name="Reader")
     images = fn.crop(images, crop=crop_size, dtype=types.FLOAT,
                      crop_pos_x=fn.random.uniform(range=(0.0, 1.0)),
                      crop_pos_y=fn.random.uniform(range=(0.0, 1.0)))
