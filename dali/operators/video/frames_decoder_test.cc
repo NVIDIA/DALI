@@ -1222,6 +1222,31 @@ void ExpectReadWithoutData(const std::exception &e, const char *reason = nullptr
 
 }  // namespace
 
+// The display size probe reads the first packet and seeks back to it. It reopens the file only
+// when the seek does not land on the first packet again: no container needs that, but the raw
+// H.264 and HEVC streams, which have no index, do.
+TEST_F(FramesDecoderGpuTest, DisplaySizeProbeReopensOnlyRawStreams) {
+  auto dir = make_string(testing::dali_extra_path(), "/db/video/");
+  struct Clip {
+    const char *file;
+    bool hevc;
+    int reopens;
+  };
+  Clip clips[] = {{"cfr/test_1.mp4", false, 0},         {"cfr/test_1_hevc.mp4", true, 0},
+                  {"containers/mkv/cfr.mkv", false, 0}, {"containers/avi/cfr.avi", false, 0},
+                  {"containers/mov/cfr.mov", false, 0}, {"cfr/test_1.h264", false, 1},
+                  {"cfr/test_1.h265", true, 1}};
+  for (auto &clip : clips) {
+    // Without HEVC support, the decoder is not valid and the probe does not run.
+    if (clip.hevc && !FramesDecoderGpu::SupportsHevc())
+      continue;
+    FramesDecoderGpu decoder(make_string(dir, clip.file));
+    // An invalid decoder does not run the probe either, and reports no reopen.
+    ASSERT_TRUE(decoder.IsValid()) << clip.file;
+    EXPECT_EQ(decoder.Reopens(), clip.reopens) << clip.file;
+  }
+}
+
 // A decoder decodes the pictures that it does not return (hidden by an edit list, or skipped) only
 // when other pictures refer to them (H.264 non-reference pictures are left out), and it does not
 // map or convert them, nor keep a frame buffer for them (nor a place in the buffer, if they are
