@@ -52,8 +52,7 @@ struct LaneStart {
   // The frame it returns next (as FramesDecoderBase::NextFrameIdx) and, with an index, the last
   // picture it decoded (see FramesDecoderBase::PositionAt)
   FramesDecoderBase::DecodePosition pos = {-1, -1};
-  // The work of earlier batches that the lane may still be doing when the batch starts, beyond
-  // that of the lane with the least
+  // The work of earlier batches that the lane may still be doing when the batch starts
   int64_t backlog = 0;
 };
 
@@ -125,9 +124,11 @@ DLL_PUBLIC bool CanReachWithoutSeek(const FrameIndex &index, int next, int frame
 DLL_PUBLIC int EvenSplitLanes(int max_lanes, int batch_size);
 
 /**
- * @brief Assigns the runs to lanes: longest first, each to the lane that would finish it first.
- * On a tie, it prefers a lane whose decoder no run left in the batch needs, then the lane with the
- * least backlog, then the lowest lane.
+ * @brief Assigns the runs to lanes: longest first, each to the lane that would finish it first,
+ * counting the work of earlier batches that the lane may still be doing (LaneStart::backlog). So a
+ * run that continues where a busy lane's decoder is goes to another lane when opening a decoder
+ * there costs less than waiting for the busy one. On a tie, it prefers a lane whose decoder no run
+ * left in the batch needs, then the lane with the least backlog, then the lowest lane.
  *
  * A lane decodes the runs of one file together, by first frame: first the file its decoder holds
  * (starting with the run that continues where the decoder is), then the others in batch order,
@@ -145,7 +146,8 @@ DLL_PUBLIC int EvenSplitLanes(int max_lanes, int batch_size);
  * @param plans      the plan of every lane (resized to the number of lanes)
  * @param runs       the runs of the batch; each with an index, and its frames within it
  * @param lanes      where the lanes' decoders are; at least one lane if there are runs
- * @param open_cost  the work of opening a decoder, in pictures
+ * @param open_cost  the extra work of opening or resetting a decoder, in pictures
+ *                   (see VideoReaderDecoder::kOpenCost)
  */
 DLL_PUBLIC void PlanLanes(std::vector<LanePlan> &plans, span<const PlannedRun> runs,
                           span<const LaneStart> lanes, int64_t open_cost);
