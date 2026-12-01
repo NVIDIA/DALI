@@ -26,7 +26,7 @@ COUNT = 5
 
 
 def YUV2RGB(yuv):
-    yuv = np.multiply(yuv, 255)
+    yuv = yuv.astype(np.float32)
     m = np.array(
         [
             [1.0, 1.0, 1.0],
@@ -57,9 +57,7 @@ def video_pipe(file_root):
         shard_id=0,
         num_shards=1,
         random_shuffle=False,
-        normalized=True,
         image_type=types.YCbCr,
-        dtype=types.FLOAT,
     )
     # instead of file_root, path to text file with pairs video_filepath label_value can be provided:
     # self.input = fn.readers.video(

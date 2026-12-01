@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -48,6 +48,13 @@ This operator combines the features of ``readers.video`` and ``resize``.
 )code")
   .NumInput(0)
   .OutputFn(detail::VideoReaderOutputFn)
+  // Not deprecated here (the resized output type stays an option); declared so that `dtype`
+  // does not come from ResamplingFilterAttr, which has no default.
+  .AddOptionalTypeArg("dtype",
+      R"(Output data type.
+
+Supported types: ``UINT8`` or ``FLOAT``.)",
+      DALI_UINT8)
   .AddParent("VideoReader")
   .AddParent("ResizeAttr")
   .AddParent("ResamplingFilterAttr");

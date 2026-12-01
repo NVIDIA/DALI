@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2017-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -204,6 +204,15 @@ timestamps are correlated with displayed video frames.
 of frames at the very end of the video.
 
 Redundant frames are zeroed. Corresponding time stamps and frame numbers are set to -1.)code", false)
+  .DeprecateArg("dtype", "2.6", false,
+      R"code(The argument `dtype` is deprecated. Convert the ``UINT8`` output instead:
+``fn.cast(video, dtype=types.FLOAT)`` gives the ``FLOAT`` values, up to 8-bit rounding.)code")
+  .DeprecateArg("normalized", "2.6", false,
+      R"code(The argument `normalized` is deprecated. Divide the ``UINT8`` output by 255
+instead: ``video / 255`` gives the normalized values, up to 8-bit rounding.)code")
+  .DeprecateArg("additional_decode_surfaces", "2.6", false,
+      R"code(The argument `additional_decode_surfaces` is deprecated and will be removed in a future
+release.)code")
   .AddParent("LoaderBase");
 
 
