@@ -102,18 +102,12 @@ class _DefaultThreadPool:
                     self._thread_pool = None
 
 
-def _init_thread_pool_dict():
-    _global_default_thread_pool[None] = _DefaultThreadPool(None)
-    for i in range(_b.GetCUDADeviceCount()):
-        _global_default_thread_pool[i] = _DefaultThreadPool(i)
-
-
-_init_thread_pool_dict()
-
-
 def _get_default_thread_pool(device_id):
     """Returns the global default thread pool, creating or recreating it if needed."""
-    return _global_default_thread_pool[device_id].get()
+    pool = _global_default_thread_pool.get(device_id)
+    if pool is None:
+        pool = _global_default_thread_pool.setdefault(device_id, _DefaultThreadPool(device_id))
+    return pool.get()
 
 
 def get_num_threads():
