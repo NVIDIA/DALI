@@ -32,6 +32,34 @@ def _load_wds2idx():
     return wds2idx
 
 
+def test_wds2idx_tarfile_offsets_with_old_style_regular_file():
+    wds2idx = _load_wds2idx()
+    with tempfile.TemporaryDirectory() as test_dir:
+        tar_path = Path(test_dir) / "data.tar"
+        idx_path = Path(test_dir) / "data.idx"
+        with tarfile.open(tar_path, "w") as archive:
+            directory = tarfile.TarInfo("sample/")
+            directory.type = tarfile.DIRTYPE
+            archive.addfile(directory)
+            for name, kind, payload in [
+                ("sample/a.txt", tarfile.AREGTYPE, b"first"),
+                ("sample/b.txt", tarfile.REGTYPE, b"second"),
+            ]:
+                info = tarfile.TarInfo(name)
+                info.type = kind
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+
+        with wds2idx.IndexCreator(tar_path, idx_path, verbose=False) as creator:
+            entries = list(creator._get_data_tarfile())
+
+        assert [name for _, name, _ in entries] == ["sample/a.txt", "sample/b.txt"]
+        with tar_path.open("rb") as archive:
+            for (offset, _, size), payload in zip(entries, [b"first", b"second"]):
+                archive.seek(offset)
+                assert archive.read(size) == payload
+
+
 def test_wds2idx_gnu_tar_path_accepts_non_ascii_tar_member_name_with_spaces():
     if which("tar") is None:
         raise unittest.SkipTest("GNU tar not installed")
