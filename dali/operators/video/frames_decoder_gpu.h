@@ -241,6 +241,8 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
 
   void Flush() override;
 
+  bool AvSeekFrame(int64_t timestamp, int frame_id) override;
+
   int ProcessPictureDecode(CUVIDPICPARAMS *picture_params);
 
   int HandlePictureDisplay(CUVIDPARSERDISPINFO *picture_display_info);
@@ -452,6 +454,17 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   // This is used to order the frames, if there is no pts
   int frame_index_if_no_pts_ = 0;
 
+  // Decoding (re)starts with the next packet sent to the parser (see SendFrameToParser)
+  bool awaiting_start_ = true;
+  // ...and it may start in the lead-in of the index (FrameIndex::first_decode_idx): at the start of
+  // the stream, or after a seek that lands there. Until the first picture that decoding can start
+  // from, the packets are not sent to the parser.
+  bool skip_lead_in_ = true;
+  // H.264: decoding started at a picture that is not an IDR picture, with this pts: the pictures
+  // shown before it (its leading pictures) are not sent to the parser; AV_NOPTS_VALUE otherwise
+  int64_t skip_shown_before_ = AV_NOPTS_VALUE;
+  int nal_length_size_ = -1;  // see detail::NalLengthSize; -1 until it is needed
+
   // The stream's timestamps are in decoding order (HasDecodeOrderTimestamps). A picture is then
   // labelled with the timestamp that the parser passes to the display callback, instead of its
   // packet's: the parser hands the timestamps fed in decoding order out in display order.
@@ -554,6 +567,9 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   void InitGpuParser();
 
   bool ReadNextFrameWithIndex(uint8_t *data);
+
+  // The frame read (next_frame_idx_) gets no picture from the decoder
+  [[noreturn]] void ThrowNoPicture();
 
   bool ReadNextFrameWithoutIndex(uint8_t *data);
 

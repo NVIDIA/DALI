@@ -1081,6 +1081,16 @@ int FramesDecoderGpu::HandlePictureDisplay(CUVIDPARSERDISPINFO *picture_display_
   return 1;
 }
 
+bool FramesDecoderGpu::AvSeekFrame(int64_t timestamp, int frame_id) {
+  if (!FramesDecoderBase::AvSeekFrame(timestamp, frame_id))
+    return false;
+  // Only a seek that lands in the lead-in of the stream skips it (see SendFrameToParser). One that
+  // lands after it (e.g. a GOP before an IDR picture) decodes all the packets from there on.
+  if (HasIndex() && index_.SeekDecodeIdx(frame_id) >= index_.first_decode_idx)
+    skip_lead_in_ = false;
+  return true;
+}
+
 void FramesDecoderGpu::SeekFrame(int frame_id) {
   // Will seek or reset decoder, otherwise we will only skip frames
   if (frame_id < next_frame_idx_) {
@@ -1181,9 +1191,10 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   // At this point we've hit EOF but might have frames still in the pipeline: packets whose
   // pictures were not decoded yet, or pictures that were decoded but are not displayed yet (the
   // display delay: e.g. the last picture of a VP9 stream, decoded while its packet was parsed)
-  DALI_ENFORCE(!piped_pts_.empty() ||
-               std::find(surface_to_display_.begin(), surface_to_display_.end(), true) !=
-                   surface_to_display_.end());
+  if (piped_pts_.empty() &&
+      std::find(surface_to_display_.begin(), surface_to_display_.end(), true) ==
+          surface_to_display_.end())
+    ThrowNoPicture();
 
   SendLastPacket();
 
@@ -1192,12 +1203,20 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   if (labels_from_parser_ && !frame_returned_)
     RepeatLastFrame(current_copy_to_output_ ? current_frame_output_ : nullptr);
 
-  // Check if we got the frame we wanted during SendLastPacket
-  if (frame_returned_) {
-    next_frame_idx_ = next_frame_idx_ == NumFrames() - 1 ? -1 : next_frame_idx_ + 1;
-    return true;
-  }
+  // The frame wanted, if it came during SendLastPacket
+  if (!frame_returned_)
+    ThrowNoPicture();
+  next_frame_idx_ = next_frame_idx_ == NumFrames() - 1 ? -1 : next_frame_idx_ + 1;
   return true;
+}
+
+void FramesDecoderGpu::ThrowNoPicture() {
+  bool in_index = next_frame_idx_ >= 0 && next_frame_idx_ < NumFrames();
+  throw std::runtime_error(make_string(
+      "Frame ", next_frame_idx_, " (pts ", in_index ? index_[next_frame_idx_].pts : AV_NOPTS_VALUE,
+      ") of \"", Filename(), "\" was not decoded: the decoder reached the end of the stream "
+      "without a picture for it. The stream may be corrupted, or its frame index does not match "
+      "what the decoder outputs."));
 }
 
 void FramesDecoderGpu::ParseVideoData(CUVIDSOURCEDATAPACKET *packet) {
@@ -1215,6 +1234,38 @@ void FramesDecoderGpu::ParseVideoData(CUVIDSOURCEDATAPACKET *packet) {
 
 bool FramesDecoderGpu::SendFrameToParser() {
   if (packet_->stream_index != stream_id_) {
+    return false;
+  }
+
+  // The packets that the index leaves out at the start of an H.264 or HEVC stream (see
+  // FramesDecoderBase::BuildIndex) refer to pictures that are not in the stream, and are not sent
+  // to the parser: it does not decode all of them (it does not call the decode callback for the
+  // leading pictures of an H.264 picture with a recovery point), so that the labels of the
+  // pictures would no longer follow their packets. These are the lead-in (before the first picture
+  // that decoding can start from) and, in H.264, the pictures after a start that is not an IDR
+  // picture but shown before it. The lead-in is skipped when decoding starts in it: at the start of
+  // the stream, or after a seek that lands there (e.g. for frame 0). The RASL pictures of an HEVC
+  // CRA picture that decoding starts from are sent: the parser decodes them, without displaying
+  // them, as after a seek to a CRA picture.
+  auto codec_id = codec_params_->codec_id;
+  if (awaiting_start_) {
+    if (HasIndex() && (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC)) {
+      if (nal_length_size_ < 0)
+        nal_length_size_ = detail::NalLengthSize(*codec_params_);
+      auto picture = detail::ReadPacketPicture(*packet_, codec_id, nal_length_size_);
+      bool start = detail::DecodingStart(picture, codec_id);
+      if (!start && skip_lead_in_ && index_.first_decode_idx > 0) {
+        LOG_LINE << "Skipping packet " << packet_->pts << " of the lead-in" << std::endl;
+        return false;
+      }
+      if (start && codec_id == AV_CODEC_ID_H264 && picture.nal_type != 5 && !labels_from_parser_)
+        skip_shown_before_ = packet_->pts;
+    }
+    awaiting_start_ = false;
+  } else if (skip_shown_before_ != AV_NOPTS_VALUE && packet_->pts != AV_NOPTS_VALUE &&
+             packet_->pts < skip_shown_before_) {
+    LOG_LINE << "Skipping packet " << packet_->pts << ", a leading picture of the start"
+             << std::endl;
     return false;
   }
 
@@ -1600,6 +1651,9 @@ void FramesDecoderGpu::Flush() {
   more_frames_to_decode_ = true;
   frame_index_if_no_pts_ = 0;
   has_last_frame_ = false;
+  awaiting_start_ = true;
+  skip_lead_in_ = true;  // a reset: the start of the stream
+  skip_shown_before_ = AV_NOPTS_VALUE;
   LOG_LINE << "Flush done" << std::endl;
 }
 

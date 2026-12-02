@@ -2155,6 +2155,216 @@ def test_non_idr_keyframes_warm_seeks(codec, sequence_length=4):
         )
 
 
+# Streams that start with pictures that no decoder can output, as they refer to pictures that are
+# not in the stream: DALI indexes and returns the frames that FFmpeg (PyAV) decodes, no others.
+class DecodableStart(Enum):
+    # an H.264 capture that starts in the middle of a GOP: two pictures before an IDR picture
+    H264_MID_GOP = "h264_mid_gop"
+    # H.264 that starts at an I-picture with a recovery point SEI (an open GOP), followed by
+    # B-pictures that are shown before it and refer to the previous GOP
+    H264_OPEN_GOP = "h264_open_gop"
+    # HEVC that starts at a CRA picture with RASL pictures (e.g. an HLS segment of an open-GOP
+    # stream)
+    HEVC_CRA = "hevc_cra"
+
+
+def avcc_to_annex_b(data, length_size=4):
+    """The NAL units of an H.264 packet of an MP4 file, after start codes"""
+    out, pos = b"", 0
+    while pos + length_size <= len(data):
+        size = int.from_bytes(data[pos : pos + length_size], "big")
+        out += b"\0\0\0\1" + data[pos + length_size : pos + length_size + size]
+        pos += length_size + size
+    return out
+
+
+def avcc_parameter_sets(extradata):
+    """The SPS and PPS of avcC extradata, after start codes"""
+    out, pos = b"", 5
+    for mask in (0x1F, 0xFF):  # numOfSequenceParameterSets, numOfPictureParameterSets
+        count = extradata[pos] & mask
+        pos += 1
+        for _ in range(count):
+            size = int.from_bytes(extradata[pos : pos + 2], "big")
+            out += b"\0\0\0\1" + extradata[pos + 2 : pos + 2 + size]
+            pos += 2 + size
+    return out
+
+
+def remux_from_packet(src_path, first_packet, dst_path):
+    """Copies the packets of src_path from first_packet on (in decoding order) to MPEG-TS, without
+    re-encoding, with the timestamps moved so that the first dts is 0 (as
+    DALI_extra/db/video/mpegts/generate.py does). The MPEG-TS muxer adds the parameter sets only
+    before IDR (H.264) and IRAP (HEVC) pictures: H.264 is converted to Annex B here, with the SPS
+    and PPS before the first packet."""
+    with av.open(src_path) as src:
+        stream = src.streams.video[0]
+        time_base = stream.time_base
+        h264 = stream.codec_context.name == "h264"
+        extradata = bytes(stream.codec_context.extradata)
+        packets = [
+            (bytes(p), p.pts, p.dts, p.is_keyframe, p.duration) for p in src.demux(stream) if p.size
+        ][first_packet:]
+    if h264:
+        packets = [(avcc_to_annex_b(p[0]),) + p[1:] for p in packets]
+        packets[0] = (avcc_parameter_sets(extradata) + packets[0][0],) + packets[0][1:]
+    offset = -min(p[2] for p in packets)
+    with av.open(src_path) as src, av.open(dst_path, "w", format="mpegts") as out:
+        out_stream = out.add_stream_from_template(src.streams.video[0])
+        if out_stream.codec_context.name == "libx265":
+            out_stream.codec_context.options = {"x265-params": "log-level=none"}
+        for data, pts, dts, key, duration in packets:
+            packet = av.Packet(data)
+            packet.stream = out_stream
+            packet.time_base = time_base
+            packet.pts, packet.dts, packet.duration = pts + offset, dts + offset, duration
+            packet.is_keyframe = key
+            out.mux(packet)
+
+
+def first_open_gop_keyframe(codec):
+    """The packet of the first keyframe of the non-IDR clip that is not an IDR picture, and the
+    NAL unit types of the packets that follow it until the next one"""
+    with av.open(non_idr_videos[codec]) as container:
+        packets = [p for p in container.demux(container.streams.video[0]) if p.size]
+    types = [nal_unit_types(p, codec) for p in packets]
+    first = next(i for i, p in enumerate(packets) if p.is_keyframe and not is_idr(codec, types[i]))
+    after = next(i for i in range(first + 1, len(packets)) if packets[i].is_keyframe)
+    return first, types[first + 1 : after]
+
+
+@contextlib.contextmanager
+def decodable_start_file(case):
+    """The path of the file of the case, written to a temporary file if it is generated"""
+    if case == DecodableStart.H264_MID_GOP:
+        yield os.path.join(get_dali_extra_path(), "db", "video", "mpegts", "test_1_mid_gop.ts")
+        return
+    codec = Codec.H264 if case == DecodableStart.H264_OPEN_GOP else Codec.HEVC
+    first, following = first_open_gop_keyframe(codec)
+    if codec == Codec.HEVC:
+        # RASL pictures (8, 9) right after the CRA picture
+        assert following[0][0] in (8, 9), following
+    else:
+        # B-pictures that refer to the previous GOP (checked by the frames PyAV skips)
+        assert following[0][0] == 1, following
+    handle, path = tempfile.mkstemp(suffix=".ts")
+    os.close(handle)
+    try:
+        remux_from_packet(non_idr_videos[codec], first, path)
+        yield path
+    finally:
+        os.remove(path)
+
+
+def pyav_bt601_frames(path):
+    """The frames that PyAV decodes, converted to RGB like the GPU video decoder (see
+    non_idr_reference_frames)"""
+    frames = []
+    with av.open(path) as container:
+        for frame in container.decode(container.streams.video[0]):
+            h, w = frame.height, frame.width
+            planes = frame.to_ndarray(format="yuv420p")
+            y = planes[:h].astype(np.float32)
+            u = planes[h : h + h // 4].reshape(h // 2, w // 2).astype(np.float32)
+            v = planes[h + h // 4 :].reshape(h // 2, w // 2).astype(np.float32)
+            frames.append(yuv420_to_rgb_bt601(y, u, v))
+    return np.stack(frames)
+
+
+# The frames that PyAV decodes, and the frames of the stream (packets)
+decodable_start_counts = {
+    DecodableStart.H264_MID_GOP: (40, 42),
+    DecodableStart.H264_OPEN_GOP: (52, 54),
+    DecodableStart.HEVC_CRA: (52, 54),
+}
+
+
+def assert_frames_match_pyav(frames, frame_nums, reference, what):
+    """frames[i] is the frame frame_nums[i] that PyAV decodes: the same conversion to RGB, so that
+    only its rounding differs (by much less than the frames next to each other, see
+    test_decodable_start_fixture)"""
+    assert len(frames) == len(frame_nums), (what, len(frames), len(frame_nums))
+    for frame, num in zip(frames, frame_nums):
+        assert frame.shape == reference[num].shape, (what, num, frame.shape)
+        diff = np.abs(frame.astype(np.int32) - reference[num].astype(np.int32)).mean()
+        assert diff < 1, f"{what}: frame {num} differs from PyAV's by {diff}"
+
+
+@params(*DecodableStart)
+def test_decodable_start_fixture(case):
+    """PyAV skips the pictures that refer to pictures that are not in the stream, and the frames
+    next to each other differ enough for the tests below to tell them apart"""
+    with decodable_start_file(case) as path:
+        frames, packets = decodable_start_counts[case]
+        with av.open(path) as container:
+            assert len([p for p in container.demux(video=0) if p.size]) == packets
+        reference = pyav_bt601_frames(path)
+        assert len(reference) == frames, len(reference)
+        neighbours = np.abs(reference[1:].astype(np.int32) - reference[:-1].astype(np.int32))
+        assert neighbours.mean(axis=(1, 2, 3)).min() > 1.5
+
+
+@params(*DecodableStart)
+def test_decodable_start_decoder(case):
+    """The decoder returns the frames that PyAV decodes, read in a row and picked out of order"""
+    skip_if_m60()
+    with decodable_start_file(case) as path:
+        reference = pyav_bt601_frames(path)
+        n = len(reference)
+        picked = [n - 1, 0, n // 2, 1, 2, 3, 25, 13, n - 2, 0]
+
+        @pipeline_def(batch_size=1, num_threads=1, device_id=0)
+        def decoder_pipe():
+            encoded = fn.external_source(
+                source=lambda: [np.fromfile(path, dtype=np.uint8)], dtype=types.UINT8
+            )
+            return (
+                fn.decoders.video(encoded, device="mixed"),
+                fn.decoders.video(encoded, device="mixed", frames=picked),
+            )
+
+        pipe = decoder_pipe()
+        all_frames, picked_frames = (np.array(out.as_cpu()[0]) for out in pipe.run())
+        assert len(all_frames) == n, f"{len(all_frames)} frames, PyAV decodes {n}"
+        assert_frames_match_pyav(all_frames, range(n), reference, f"{case}: in a row")
+        assert_frames_match_pyav(picked_frames, picked, reference, f"{case}: picked")
+
+
+@cartesian_params(list(DecodableStart), [1, 4])
+def test_decodable_start_reader(case, sequence_length):
+    """The reader's epoch has the frames that PyAV decodes, and each sample has them, in a random
+    order of the samples"""
+    skip_if_m60()
+    batch_size = 3
+    with decodable_start_file(case) as path:
+        reference = pyav_bt601_frames(path)
+        n = len(reference)
+
+        @pipeline_def(batch_size=batch_size, num_threads=2, device_id=0, seed=1234)
+        def reader_pipe():
+            videos, frame_nums = fn.experimental.readers.video(
+                device="gpu",
+                filenames=[path],
+                sequence_length=sequence_length,
+                step=1,
+                random_shuffle=True,
+                initial_fill=10,
+                enable_frame_num="sequence",
+                name="Reader",
+            )
+            return videos, frame_nums
+
+        pipe = reader_pipe()
+        epoch_size = pipe.epoch_size("Reader")
+        assert epoch_size == n - sequence_length + 1, f"{epoch_size} samples, PyAV decodes {n}"
+        for _ in range(-(-epoch_size // batch_size)):
+            videos, frame_nums = pipe.run()
+            videos, frame_nums = videos.as_cpu(), frame_nums.as_cpu()
+            for i in range(batch_size):
+                nums = np.array(frame_nums[i]).reshape(-1).tolist()
+                assert_frames_match_pyav(np.array(videos[i]), nums, reference, f"{case}: reader")
+
+
 # Frames are compared subsampled by this factor in each dimension: small enough to keep every file
 # decoded, and the closest frame is still the same one
 _reference_subsample = 4

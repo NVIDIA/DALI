@@ -85,6 +85,16 @@ struct FrameIndex {
    * GPU decoder then keeps a copy of. Without such frames, it skips that copy.
    */
   bool may_have_frames_without_pictures = false;
+  /**
+   * @brief Decoding position of the first packet that the decoder decodes from the start of the
+   * stream: the packets before it (in decoding order) are skipped.
+   *
+   * An H.264 or HEVC stream can start with packets that no decoder can output, as they refer to
+   * pictures that are not in the stream: e.g. a capture that starts in the middle of a GOP. The
+   * index leaves them out, and decoding starts at the first picture that it can start from (see
+   * detail::DecodingStart), which is at this position.
+   */
+  int first_decode_idx = 0;
 
   size_t size() const {
     return index.size();
@@ -277,6 +287,35 @@ DLL_PUBLIC bool HasKeyframeNal(const AVPacket &packet, AVCodecID codec_id, int l
                                int *nal_type);
 
 /**
+ * @brief What decoding needs to know of the picture of an H.264 or HEVC packet to tell whether it
+ * can be decoded when decoding starts at the beginning of the stream (see DecodingStart).
+ */
+struct PacketPicture {
+  int nal_type = -1;           // the type of the first slice (VCL NAL unit); -1 if none
+  bool intra = false;          // H.264: all its slices are I or SI slices
+  bool recovery_point = false;  // H.264: it has a recovery point SEI message
+};
+
+/**
+ * @brief Reads the NAL units of an H.264 or HEVC packet (see PacketPicture).
+ *
+ * @param length_size The size of the length before each NAL unit, or 0 for start codes
+ *        (see NalLengthSize)
+ */
+DLL_PUBLIC PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id,
+                                           int length_size);
+
+/**
+ * @brief Whether a decoder that starts at the beginning of an H.264 or HEVC stream outputs the
+ * picture, if it is the first one of the stream to be so: decoding starts at it.
+ *
+ * In HEVC, an IRAP picture (IDR, CRA or BLA). In H.264, an IDR picture, a picture with a recovery
+ * point SEI message (as the I-pictures of open GOPs have) or an intra picture: the pictures
+ * before it in decoding order refer to pictures that are not in the stream.
+ */
+DLL_PUBLIC bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id);
+
+/**
  * @brief Whether av_seek_frame takes a presentation timestamp (pts) for this demuxer, rather than a
  * decoding timestamp (dts), e.g. for MP4 and Matroska.
  */
@@ -434,7 +473,8 @@ class DLL_PUBLIC FramesDecoderBase {
   /**
    * @brief Where a decoder is, for estimating its work: the frame it returns next (as
    * NextFrameIdx, -1 after the last one) and the decoding position of the last picture it
-   * decoded (-1: none).
+   * decoded (-1: none). A decoder that opens the file is at PositionAt(index, 0), which skips the
+   * lead-in (see FrameIndex::first_decode_idx).
    */
   struct DecodePosition {
     int next_frame = 0;
