@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "dali/core/exec/thread_pool_base.h"
+#include <unistd.h>
 #include <stdexcept>
 #include <thread>
 
@@ -200,6 +201,7 @@ void ThreadPoolBase::Init(int num_threads, const std::function<OnThreadStartFn> 
   std::lock_guard<std::mutex> g(mtx_);
   if (!threads_.empty())
     throw std::logic_error("The thread pool is already started!");
+  pid_ = getpid();
   threads_.reserve(num_threads);
   for (int i = 0; i < num_threads; i++)
     threads_.push_back(std::thread(&ThreadPoolBase::Run, this, i, on_thread_start));
@@ -208,6 +210,11 @@ void ThreadPoolBase::Init(int num_threads, const std::function<OnThreadStartFn> 
 void ThreadPoolBase::Shutdown(bool join) {
   if ((shutdown_pending_ && !join) || threads_.empty())
     return;
+  if (pid_ != getpid()) {
+    // The threads exist only in the parent process: forget them without touching them
+    new std::vector<std::thread>(std::move(threads_));
+    return;
+  }
   {
     std::lock_guard<std::mutex> g(mtx_);
     if (shutdown_pending_ && !join)
