@@ -337,6 +337,12 @@ DLL_PUBLIC std::vector<uint8_t> ParameterSets(const AVPacket &packet, AVCodecID 
                                               int length_size);
 
 /**
+ * @brief The parameter sets of the avcC (SPS, PPS) or hvcC (VPS, SPS, PPS) extradata of an H.264 or
+ * HEVC stream, each after a start code (Annex B); none for other extradata.
+ */
+DLL_PUBLIC std::vector<uint8_t> ExtradataParameterSets(const AVCodecParameters &par);
+
+/**
  * @brief Whether av_seek_frame takes a presentation timestamp (pts) for this demuxer, rather than a
  * decoding timestamp (dts), e.g. for MP4 and Matroska.
  */

@@ -3042,6 +3042,16 @@ TEST(NalFramingTest, DecodingStart) {
     append(no_recovery, {0x41, 0xC0}, 50);  // a P slice
     EXPECT_FALSE(DecodingStartsAt(AV_CODEC_ID_H264, no_recovery, length_size))
         << "no recovery point: a message of type 6 only after an emulation prevention byte";
+    // a slice header cut short, or with an Exp-Golomb code too long for 32 bits: first_mb_in_slice
+    // with 32 leading zeros (and 32 more bits), then slice_type 7 (I), which is not to be read
+    std::vector<uint8_t> long_code = {0x41, 0x00, 0x00, 0x00, 0x00, 0xFF,
+                                      0xFF, 0xFF, 0xFF, 0x88, 0x80};
+    for (auto &nal : {std::vector<uint8_t>{0x41}, long_code}) {
+      std::vector<uint8_t> packet;
+      append(packet, nal, static_cast<int>(nal.size()));
+      EXPECT_FALSE(DecodingStartsAt(AV_CODEC_ID_H264, packet, length_size, true))
+          << "a slice header of " << nal.size() << " bytes, length size " << length_size;
+    }
     // a packet without a slice
     std::vector<uint8_t> no_slice;
     append(no_slice, sei, static_cast<int>(sei.size()));
@@ -3099,6 +3109,36 @@ TEST(NalFramingTest, ParameterSets) {
   std::vector<uint8_t> slice;
   AppendLengthPrefixedNal(slice, 4, {0x41, 0xC0}, 20);
   EXPECT_TRUE(parameter_sets(AV_CODEC_ID_H264, slice, 4).empty());
+}
+
+// What the GPU decoder sends before a picture that the bitstream filter adds no parameter sets to
+TEST(NalFramingTest, ExtradataParameterSets) {
+  auto extradata_parameter_sets = [](AVCodecID codec, std::vector<uint8_t> extradata) {
+    AVCodecParameters par = {};
+    par.codec_id = codec;
+    par.extradata = extradata.data();
+    par.extradata_size = static_cast<int>(extradata.size());
+    return detail::ExtradataParameterSets(par);
+  };
+  // avcC: an SPS and a PPS
+  std::vector<uint8_t> avcc = {0x01, 0x64, 0x00, 0x20, 0xFF, 0xE1, 0x00, 0x04, 0x67,
+                               0x64, 0x00, 0x20, 0x01, 0x00, 0x02, 0x68, 0xEB};
+  std::vector<uint8_t> expected = {0, 0, 0, 1, 0x67, 0x64, 0x00, 0x20, 0, 0, 0, 1, 0x68, 0xEB};
+  EXPECT_EQ(extradata_parameter_sets(AV_CODEC_ID_H264, avcc), expected);
+  // cut short: the parameter sets that it has
+  avcc.resize(13);
+  expected.resize(8);
+  EXPECT_EQ(extradata_parameter_sets(AV_CODEC_ID_H264, avcc), expected);
+  // hvcC: a VPS array and an SEI array (left out)
+  std::vector<uint8_t> hvcc(22, 0);
+  hvcc[0] = 1;
+  hvcc[21] = 0x03;  // lengthSizeMinusOne
+  for (uint8_t byte : {2, 0x20, 0, 1, 0, 2, 0x40, 0x01, 0x27, 0, 1, 0, 2, 0x4E, 0x01})
+    hvcc.push_back(byte);
+  EXPECT_EQ(extradata_parameter_sets(AV_CODEC_ID_HEVC, hvcc),
+            (std::vector<uint8_t>{0, 0, 0, 1, 0x40, 0x01}));
+  // Annex B extradata: the parameter sets are in the stream
+  EXPECT_TRUE(extradata_parameter_sets(AV_CODEC_ID_H264, kAnnexBExtradata).empty());
 }
 
 }  // namespace dali

@@ -2175,9 +2175,17 @@ class DecodableStart(Enum):
     # the same with SEI but for the first intra picture: decoding starts at the next one, which has
     # a recovery point, as FFmpeg's does, and not at the intra picture before it
     H264_INTRA_BEFORE_RECOVERY_POINT = "h264_intra_before_recovery_point"
+    # H264_OPEN_GOP copied to MP4 and Matroska, as `ffmpeg -c copy` cuts it: the parameter sets
+    # are only in the extradata (avcC), which the bitstream filter adds before IDR pictures only
+    H264_OPEN_GOP_MP4 = "h264_open_gop_mp4"
+    H264_OPEN_GOP_MKV = "h264_open_gop_mkv"
     # HEVC that starts at a CRA picture with RASL pictures (e.g. an HLS segment of an open-GOP
     # stream)
     HEVC_CRA = "hevc_cra"
+    # HEVC from the packet after the IDR picture of the GOP before: pictures before the CRA picture
+    # (a lead-in), and its RASL pictures; in MPEG-TS and in MP4
+    HEVC_MID_GOP = "hevc_mid_gop"
+    HEVC_MID_GOP_MP4 = "hevc_mid_gop_mp4"
 
 
 def avcc_to_annex_b(data, length_size=4, strip_sei=False):
@@ -2270,6 +2278,45 @@ def remux_to_avi(src_path, dst_path):
                 out.mux(packet)
 
 
+def copy_packets(src_path, first_packet, dst_path, format):
+    """Copies the packets of src_path from first_packet on (in decoding order) to `format`, without
+    re-encoding and without converting them, with the timestamps moved so that the first pts is 0.
+    The parameter sets stay in the extradata (avcC/hvcC), as `ffmpeg -c copy` leaves them."""
+    with av.open(src_path) as src:
+        stream = src.streams.video[0]
+        time_base = stream.time_base
+        extradata = stream.codec_context.extradata
+        packets = [
+            (bytes(p), p.pts, p.dts, p.is_keyframe, p.duration) for p in src.demux(stream) if p.size
+        ][first_packet:]
+    offset = -min(p[1] for p in packets)
+    with av.open(src_path) as src, av.open(dst_path, "w", format=format) as out:
+        out_stream = out.add_stream_from_template(src.streams.video[0])
+        # The stream gets an encoder, which would replace the extradata with its own headers: it
+        # keeps the source's without a global header
+        context = out_stream.codec_context
+        context.flags = context.flags & ~av.codec.context.Flags.global_header
+        context.extradata = extradata
+        if context.name == "libx265":
+            context.options = {"x265-params": "log-level=none"}
+        for data, pts, dts, key, duration in packets:
+            packet = av.Packet(data)
+            packet.stream = out_stream
+            packet.time_base = time_base
+            packet.pts, packet.dts, packet.duration = pts + offset, dts + offset, duration
+            packet.is_keyframe = key
+            out.mux(packet)
+
+
+# The container of the generated files of the cases that are not in MPEG-TS
+decodable_start_formats = {
+    DecodableStart.H264_MID_GOP_AVI: ("avi", ".avi"),
+    DecodableStart.H264_OPEN_GOP_MP4: ("mp4", ".mp4"),
+    DecodableStart.H264_OPEN_GOP_MKV: ("matroska", ".mkv"),
+    DecodableStart.HEVC_MID_GOP_MP4: ("mp4", ".mp4"),
+}
+
+
 @contextlib.contextmanager
 def decodable_start_file(case):
     """The path of the file of the case, written to a temporary file if it is generated"""
@@ -2277,15 +2324,28 @@ def decodable_start_file(case):
     if case == DecodableStart.H264_MID_GOP:
         yield mid_gop
         return
-    handle, path = tempfile.mkstemp(
-        suffix=".avi" if case == DecodableStart.H264_MID_GOP_AVI else ".ts"
-    )
+    format, suffix = decodable_start_formats.get(case, ("mpegts", ".ts"))
+    handle, path = tempfile.mkstemp(suffix=suffix)
     os.close(handle)
+    hevc = case in (
+        DecodableStart.HEVC_CRA,
+        DecodableStart.HEVC_MID_GOP,
+        DecodableStart.HEVC_MID_GOP_MP4,
+    )
     try:
         if case == DecodableStart.H264_MID_GOP_AVI:
             remux_to_avi(mid_gop, path)
+        elif case in (DecodableStart.HEVC_MID_GOP, DecodableStart.HEVC_MID_GOP_MP4):
+            # from the packet after the IDR picture
+            if format == "mpegts":
+                remux_from_packet(non_idr_videos[Codec.HEVC], 1, path)
+            else:
+                copy_packets(non_idr_videos[Codec.HEVC], 1, path, format)
+        elif format != "mpegts":
+            first, _ = first_open_gop_keyframe(Codec.H264)
+            copy_packets(non_idr_videos[Codec.H264], first, path, format)
         else:
-            codec = Codec.HEVC if case == DecodableStart.HEVC_CRA else Codec.H264
+            codec = Codec.HEVC if hevc else Codec.H264
             first, following = first_open_gop_keyframe(codec)
             if codec == Codec.HEVC:
                 # RASL pictures (8, 9) right after the CRA picture
@@ -2331,28 +2391,40 @@ def pyav_bt601_frames(path):
     return np.stack(frames)
 
 
-# The frames that PyAV decodes, and the frames of the stream (packets)
+# The frames that DALI returns, and the frames of the stream (packets)
 decodable_start_counts = {
     DecodableStart.H264_MID_GOP: (40, 42),
     DecodableStart.H264_MID_GOP_AVI: (40, 42),
     DecodableStart.H264_OPEN_GOP: (52, 54),
-    DecodableStart.H264_NO_RECOVERY_POINT: (0, 54),
-    DecodableStart.H264_INTRA_AFTER_LEAD_IN: (0, 63),
+    DecodableStart.H264_NO_RECOVERY_POINT: (52, 54),
+    DecodableStart.H264_INTRA_AFTER_LEAD_IN: (52, 63),
     DecodableStart.H264_INTRA_BEFORE_RECOVERY_POINT: (40, 63),
+    DecodableStart.H264_OPEN_GOP_MP4: (52, 54),
+    DecodableStart.H264_OPEN_GOP_MKV: (52, 54),
     DecodableStart.HEVC_CRA: (52, 54),
+    DecodableStart.HEVC_MID_GOP: (52, 63),
+    DecodableStart.HEVC_MID_GOP_MP4: (52, 63),
 }
-# The cases without a recovery point, which FFmpeg does not decode: the frames that DALI returns
-# are the frames of H264_OPEN_GOP
+# The cases without a recovery point, which FFmpeg does not decode (the one difference from
+# FFmpeg: DALI starts at the first intra picture)
 decodable_start_no_recovery_point = (
     DecodableStart.H264_NO_RECOVERY_POINT,
     DecodableStart.H264_INTRA_AFTER_LEAD_IN,
 )
+# The cases whose frames are those of another case, which PyAV decodes: the cases without a
+# recovery point, and HEVC from before a CRA picture, where some versions of FFmpeg also output the
+# pictures before it (with the missing pictures that they refer to made up)
+decodable_start_same_frames = {
+    DecodableStart.H264_NO_RECOVERY_POINT: DecodableStart.H264_OPEN_GOP,
+    DecodableStart.H264_INTRA_AFTER_LEAD_IN: DecodableStart.H264_OPEN_GOP,
+    DecodableStart.HEVC_MID_GOP: DecodableStart.HEVC_CRA,
+    DecodableStart.HEVC_MID_GOP_MP4: DecodableStart.HEVC_CRA,
+}
 
 
 def decodable_start_reference(case):
     """The frames that DALI is to return for the case: the frames that PyAV decodes"""
-    if case in decodable_start_no_recovery_point:
-        case = DecodableStart.H264_OPEN_GOP
+    case = decodable_start_same_frames.get(case, case)
     with decodable_start_file(case) as path:
         return pyav_bt601_frames(path)
 
@@ -2377,10 +2449,12 @@ def test_decodable_start_fixture(case):
         frames, packets = decodable_start_counts[case]
         with av.open(path) as container:
             assert len([p for p in container.demux(video=0) if p.size]) == packets
-        with av.open(path) as container:
-            assert sum(1 for _ in container.decode(video=0)) == frames
+        if case not in decodable_start_same_frames or case in decodable_start_no_recovery_point:
+            with av.open(path) as container:
+                decoded = sum(1 for _ in container.decode(video=0))
+            assert decoded == (0 if case in decodable_start_no_recovery_point else frames), decoded
         reference = decodable_start_reference(case)
-        assert len(reference) == (frames or 52), len(reference)
+        assert len(reference) == frames, len(reference)
         neighbours = np.abs(reference[1:].astype(np.int32) - reference[:-1].astype(np.int32))
         assert neighbours.mean(axis=(1, 2, 3)).min() > 1.5
 

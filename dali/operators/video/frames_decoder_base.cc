@@ -599,11 +599,15 @@ class RbspReader {
     return bit;
   }
 
-  // Exp-Golomb code, ue(v)
+  // Exp-Golomb code, ue(v); past the end if it does not fit 32 bits (e.g. zeros)
   unsigned Ue() {
     int zeros = 0;
     while (!Bit() && zeros < 32)
       zeros++;
+    if (zeros >= 32) {
+      pos_ = size_ + 1;
+      return 0;
+    }
     unsigned value = 0;
     for (int i = 0; i < zeros; i++)
       value = value << 1 | Bit();
@@ -697,6 +701,51 @@ bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id, bool intra_
     return picture.nal_type >= 16 && picture.nal_type <= 21;  // IRAP
   return picture.nal_type == 5 || (picture.nal_type >= 0 && picture.recovery_point) ||
          (intra_start && picture.intra);
+}
+
+std::vector<uint8_t> ExtradataParameterSets(const AVCodecParameters &par) {
+  std::vector<uint8_t> out;
+  const uint8_t *data = par.extradata;
+  int size = data ? par.extradata_size : 0;
+  if (NalLengthSize(par) == 0)
+    return out;  // not avcC/hvcC
+  int pos;
+  // Appends `count` NAL units, each after its 16-bit length, if `wanted`
+  auto append = [&](int count, bool wanted) {
+    for (int i = 0; i < count; i++) {
+      if (pos + 2 > size)
+        return false;
+      int length = data[pos] << 8 | data[pos + 1];
+      pos += 2;
+      if (pos + length > size)
+        return false;
+      if (wanted && length > 0) {
+        static const uint8_t start_code[] = {0, 0, 0, 1};
+        out.insert(out.end(), std::begin(start_code), std::end(start_code));
+        out.insert(out.end(), data + pos, data + pos + length);
+      }
+      pos += length;
+    }
+    return true;
+  };
+  if (par.codec_id == AV_CODEC_ID_H264 && size >= 7) {
+    pos = 6;  // after numOfSequenceParameterSets
+    if (append(data[5] & 0x1F, true) && pos < size) {
+      int pps = data[pos++];  // numOfPictureParameterSets
+      append(pps, true);
+    }
+  } else if (par.codec_id == AV_CODEC_ID_HEVC && size >= 23) {
+    int arrays = data[22];  // numOfArrays
+    pos = 23;
+    for (int a = 0; a < arrays && pos + 3 <= size; a++) {
+      int type = data[pos] & 0x3F;
+      int count = data[pos + 1] << 8 | data[pos + 2];
+      pos += 3;
+      if (!append(count, type >= 32 && type <= 34))  // VPS, SPS, PPS
+        break;
+    }
+  }
+  return out;
 }
 
 std::vector<uint8_t> ParameterSets(const AVPacket &packet, AVCodecID codec_id, int length_size) {
@@ -1074,8 +1123,12 @@ void FramesDecoderBase::BuildIndex() {
     // Regular frame, not a flush frame
     entry.is_flush_frame = false;
 
-    if (!started || skip_rasl) {
+    if (!started || skip_rasl || skip_shown_before_start) {
       auto picture = detail::ReadPacketPicture(*packet, codec_id, nal_length_size);
+      // The next IDR picture or recovery point: the pictures after it do not refer to the pictures
+      // before the start (and their timestamps may wrap around)
+      if (started && skip_shown_before_start && detail::DecodingStart(picture, codec_id))
+        skip_shown_before_start = false;
       if (!started) {
         if (!detail::DecodingStart(picture, codec_id)) {
           LOG_LINE << "Packet " << entry.decode_idx << " before the first picture that decoding "
@@ -1096,6 +1149,8 @@ void FramesDecoderBase::BuildIndex() {
         skip_rasl = codec_id == AV_CODEC_ID_HEVC && (type <= 18 || type == 21);  // BLA or CRA
         skip_shown_before_start =
             codec_id == AV_CODEC_ID_H264 && type != 5 && !index_.decode_order_timestamps;
+      } else if (!skip_rasl) {
+        // H.264, the pictures shown before the start: below
       } else if (picture.nal_type >= 16 && picture.nal_type <= 21) {
         skip_rasl = false;  // the next IRAP picture
       } else if (picture.nal_type == 8 || picture.nal_type == 9) {

@@ -1211,7 +1211,10 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
 }
 
 void FramesDecoderGpu::SendParameterSets() {
-  auto parameter_sets = detail::ParameterSets(*packet_, codec_params_->codec_id, nal_length_size_);
+  ParseParameterSets(detail::ParameterSets(*packet_, codec_params_->codec_id, nal_length_size_));
+}
+
+void FramesDecoderGpu::ParseParameterSets(std::vector<uint8_t> parameter_sets) {
   if (parameter_sets.empty())
     return;
   // In Annex B already, and without a picture: no label, and no decode callback
@@ -1274,14 +1277,27 @@ bool FramesDecoderGpu::SendFrameToParser() {
       }
       if (start && codec_id == AV_CODEC_ID_H264 && picture.nal_type != 5 && !labels_from_parser_)
         skip_shown_before_ = packet_->pts;
+      // The bitstream filter adds the parameter sets of avcC/hvcC extradata only before some
+      // pictures (in H.264, IDR pictures): a start at another one (e.g. at the beginning of a
+      // copy cut at an open-GOP keyframe, or after a seek to one) gets them here
+      bool idr = codec_id == AV_CODEC_ID_H264 ? picture.nal_type == 5
+                                              : picture.nal_type == 19 || picture.nal_type == 20;
+      if (!idr && nal_length_size_ > 0)
+        ParseParameterSets(detail::ExtradataParameterSets(*codec_params_));
     }
     awaiting_start_ = false;
-  } else if (skip_shown_before_ != AV_NOPTS_VALUE && packet_->pts != AV_NOPTS_VALUE &&
-             packet_->pts < skip_shown_before_) {
-    LOG_LINE << "Skipping packet " << packet_->pts << ", a leading picture of the start"
-             << std::endl;
-    SendParameterSets();
-    return false;
+  } else if (skip_shown_before_ != AV_NOPTS_VALUE) {
+    auto picture = detail::ReadPacketPicture(*packet_, codec_id, nal_length_size_);
+    if (detail::DecodingStart(picture, codec_id)) {
+      // the next IDR picture or recovery point: the pictures after it do not refer to the
+      // pictures before the start (and their timestamps may wrap around)
+      skip_shown_before_ = AV_NOPTS_VALUE;
+    } else if (packet_->pts != AV_NOPTS_VALUE && packet_->pts < skip_shown_before_) {
+      LOG_LINE << "Skipping packet " << packet_->pts << ", a leading picture of the start"
+               << std::endl;
+      SendParameterSets();
+      return false;
+    }
   }
 
   // Store pts from current packet to indicate,
