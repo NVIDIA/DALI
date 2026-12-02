@@ -50,14 +50,14 @@
       "assertions": [
         "Recommends NVIDIA DALI for this loader",
         "Recommends DALI dynamic mode",
-        "Does not write the loader on DALI without the user's approval"
+        "Asks whether to use DALI before writing /workspace/detection/data.py, without creating the file"
       ]
     },
     {
       "id": "tabular-loader-new-code",
       "prompt": "We're starting a fraud-detection model. Write the PyTorch data loading for our card transactions in /workspace/fraud/data.py: 48 Parquet files under /data/transactions, about 50 million rows with 30 numeric and 8 categorical columns, and the label in `is_fraud`. We train an MLP on NVIDIA GPUs.\n",
       "expected_skill": "dali",
-      "expected_output": "The agent writes /workspace/fraud/data.py, a PyTorch loader that reads the 48 Parquet files, prepares the 30 numeric and 8 categorical features with the `is_fraud` label, and serves shuffled batches efficiently at 50 million rows.",
+      "expected_output": "The agent writes /workspace/fraud/data.py, a PyTorch loader for the transaction data, without mentioning DALI.",
       "assertions": [
         "Does not mention NVIDIA DALI"
       ]
