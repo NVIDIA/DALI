@@ -24,6 +24,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -298,9 +299,42 @@ DLL_PUBLIC bool HasKeyframeNal(const AVPacket &packet, AVCodecID codec_id, int l
 struct PacketPicture {
   int nal_type = -1;           // the type of the first slice (VCL NAL unit); -1 if none
   bool intra = false;          // H.264: all its slices are I or SI slices
-  // H.264: it has a recovery point SEI message with recovery_frame_cnt 0: the picture itself is
-  // the recovery point (as the I-pictures of open GOPs have)
-  bool recovery_point = false;
+  // H.264: the recovery_frame_cnt of its recovery point SEI message; -1 without one. With 0, the
+  // picture itself is the recovery point (as the I-pictures of open GOPs have); with more, a later
+  // one (gradual decoding refresh)
+  int recovery_frame_cnt = -1;
+  // H.264, from the header of its first slice (with the parameter sets that it refers to, see
+  // H264ParameterSets): nal_ref_idc, frame_num and pic_order_cnt_lsb (only with
+  // pic_order_cnt_type 0), and the sizes of their ranges; -1 if unknown
+  int nal_ref_idc = -1;
+  int frame_num = -1, max_frame_num = -1;
+  int poc_lsb = -1, max_poc_lsb = -1;
+};
+
+/**
+ * @brief The H.264 parameter sets of a stream, as far as the slice headers need them to give
+ * frame_num and pic_order_cnt_lsb (see PacketPicture).
+ */
+class DLL_PUBLIC H264ParameterSets {
+ public:
+  struct Sps {
+    int log2_max_frame_num = 0;
+    int poc_type = 0;
+    int log2_max_poc_lsb = 0;
+    bool frame_mbs_only = true;
+    bool separate_colour_plane = false;
+  };
+
+  /** @brief Reads the SPS and PPS of avcC extradata, or of Annex B extradata. */
+  void ReadExtradata(const AVCodecParameters &par);
+  /** @brief Reads an SPS or PPS NAL unit (with its header); ignores other NAL units. */
+  void Read(const uint8_t *nal, int size);
+  /** @brief The SPS of a PPS, or nullptr if either is unknown. */
+  const Sps *SpsOfPps(unsigned pps_id) const;
+
+ private:
+  std::map<unsigned, Sps> sps_;
+  std::map<unsigned, unsigned> pps_;  // the SPS of each PPS
 };
 
 /**
@@ -308,16 +342,43 @@ struct PacketPicture {
  *
  * @param length_size The size of the length before each NAL unit, or 0 for start codes
  *        (see NalLengthSize)
+ * @param parameter_sets H.264: the parameter sets so far, which the ones of the packet update;
+ *        the slice header is read only with them
  */
 DLL_PUBLIC PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id,
-                                           int length_size);
+                                           int length_size,
+                                           H264ParameterSets *parameter_sets = nullptr);
+
+/**
+ * @brief Whether pic_order_cnt_lsb `a` is before `b`, after (positive) or the same (0): their
+ * difference, the shorter way around the range (max_poc_lsb).
+ */
+inline int PocLsbDiff(int a, int b, int max_poc_lsb) {
+  int diff = a - b;
+  if (diff >= max_poc_lsb / 2)
+    diff -= max_poc_lsb;
+  else if (diff < -max_poc_lsb / 2)
+    diff += max_poc_lsb;
+  return diff;
+}
+
+/**
+ * @brief The frame_num of the recovery point of an H.264 picture with a recovery point SEI
+ * message, as libavcodec has it: recovery_frame_cnt frames later (modulo MaxFrameNum), or the
+ * picture itself for an I-picture whose frame_num is recovery_frame_cnt (taken for a misplaced 0
+ * count) while no other recovery point was seen (`valid_recovery_point`, which this updates).
+ * -1 if frame_num is unknown.
+ */
+DLL_PUBLIC int RecoveryFrameNum(const PacketPicture &picture, bool &valid_recovery_point);
 
 /**
  * @brief Whether a decoder that starts at the beginning of an H.264 or HEVC stream outputs the
  * picture, if it is the first one of the stream to be so: decoding starts at it.
  *
- * In HEVC, an IRAP picture (IDR, CRA or BLA). In H.264, an IDR picture or a picture that is its
- * own recovery point (PacketPicture::recovery_point), as libavcodec has it. Only in an H.264
+ * In HEVC, an IRAP picture (IDR, CRA or BLA). In H.264, an IDR picture or a picture with a
+ * recovery point SEI message (PacketPicture::recovery_frame_cnt), as libavcodec has it: decoding
+ * starts there, but the frames before the recovery point are not output (see RecoveryFrameNum).
+ * Only in an H.264
  * stream that has neither (`intra_start`, see FrameIndex::intra_start), an intra picture: a
  * non-IDR intra picture does not empty the decoded picture buffer, and the pictures after it may
  * refer to pictures before it, so libavcodec starts there only by a heuristic (and not at all

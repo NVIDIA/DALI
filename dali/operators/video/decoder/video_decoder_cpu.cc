@@ -37,6 +37,13 @@ The following codecs are supported by the Mixed backend only:
 * H.264/AVC
 * H.265/HEVC
 
+An H.264/AVC or H.265/HEVC stream has the frames that FFmpeg outputs when it decodes the stream from
+its beginning: the pictures before the first one that decoding can start from (an IDR picture, an
+H.264 picture with a recovery point SEI message, an HEVC IRAP picture), and those that refer to
+pictures before it, are left out (for example, those of a capture that starts in the middle of a
+GOP). The one difference from FFmpeg: an H.264 stream without IDR pictures and recovery points
+starts at its first intra picture, where FFmpeg outputs no frames.
+
 Each output sample is a sequence of frames with shape ``(F, H, W, C)`` where:
 
 * ``F`` is the number of frames in the sequence (can vary between samples)

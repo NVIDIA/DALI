@@ -614,6 +614,20 @@ class RbspReader {
     return (1u << zeros) - 1 + value;
   }
 
+  // u(n), n <= 32
+  unsigned Bits(int n) {
+    unsigned value = 0;
+    for (int i = 0; i < n; i++)
+      value = value << 1 | Bit();
+    return value;
+  }
+
+  // Signed Exp-Golomb code, se(v)
+  int Se() {
+    unsigned k = Ue();
+    return k & 1 ? static_cast<int>((k + 1) / 2) : -static_cast<int>(k / 2);
+  }
+
   bool IsWithinBounds() const { return pos_ <= size_; }
 
  private:
@@ -625,10 +639,9 @@ class RbspReader {
   unsigned cur_ = 0;
 };
 
-// Whether an H.264 SEI NAL unit (without its header) has a recovery point SEI message whose
-// recovery point is the picture itself (recovery_frame_cnt 0). With a later one (gradual decoding
-// refresh), the pictures up to it are not complete: decoding does not start there.
-bool HasRecoveryPointSei(const uint8_t *payload, int size) {
+// The recovery_frame_cnt of the recovery point SEI message of an H.264 SEI NAL unit (without its
+// header); -1 without one
+int RecoveryPointSei(const uint8_t *payload, int size) {
   constexpr unsigned kRecoveryPoint = 6;
   RbspReader r(payload, size);
   while (r.IsWithinBounds()) {
@@ -641,25 +654,141 @@ bool HasRecoveryPointSei(const uint8_t *payload, int size) {
       message_size += byte;
     message_size += byte;
     if (!r.IsWithinBounds())
-      return false;
+      return -1;
     if (type == kRecoveryPoint) {
       RbspReader message = r;
       unsigned recovery_frame_cnt = message.Ue();
-      return message.IsWithinBounds() && recovery_frame_cnt == 0;
+      // at most MaxFrameNum - 1 (65535)
+      return message.IsWithinBounds() && recovery_frame_cnt < 65536 ?
+             static_cast<int>(recovery_frame_cnt) : -1;
     }
     for (unsigned i = 0; i < message_size && r.IsWithinBounds(); i++)
       r.Byte();
     // rbsp_trailing_bits (or zeros past the end) next: no more messages
     RbspReader next = r;
     if (next.Byte() == 0x80 || !next.IsWithinBounds())
-      return false;
+      return -1;
   }
-  return false;
+  return -1;
+}
+
+// Skips a scaling_list() of an SPS or PPS
+void SkipScalingList(RbspReader &r, int size) {
+  int last = 8, next = 8;
+  for (int j = 0; j < size; j++) {
+    if (next != 0) {
+      next = (last + r.Se() + 256) % 256;
+      if (!r.IsWithinBounds())
+        return;
+    }
+    last = next == 0 ? last : next;
+  }
 }
 
 }  // namespace
 
-PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int length_size) {
+void H264ParameterSets::Read(const uint8_t *nal, int size) {
+  if (size < 2)
+    return;
+  int type = nal[0] & 0x1F;
+  RbspReader r(nal + 1, size - 1);
+  if (type == 7) {  // SPS
+    Sps sps;
+    unsigned profile_idc = r.Bits(8);
+    r.Bits(16);  // constraint flags, level_idc
+    unsigned id = r.Ue();
+    switch (profile_idc) {
+      case 100: case 110: case 122: case 244: case 44: case 83: case 86: case 118: case 128:
+      case 138: case 139: case 134: case 135: {
+        unsigned chroma_format_idc = r.Ue();
+        if (chroma_format_idc == 3)
+          sps.separate_colour_plane = r.Bit();
+        r.Ue();   // bit_depth_luma_minus8
+        r.Ue();   // bit_depth_chroma_minus8
+        r.Bit();  // qpprime_y_zero_transform_bypass_flag
+        if (r.Bit()) {  // seq_scaling_matrix_present_flag
+          for (int i = 0; i < (chroma_format_idc != 3 ? 8 : 12); i++) {
+            if (r.Bit())
+              SkipScalingList(r, i < 6 ? 16 : 64);
+          }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    unsigned log2_max_frame_num = r.Ue() + 4;
+    unsigned poc_type = r.Ue();
+    unsigned log2_max_poc_lsb = 0;
+    if (poc_type == 0) {
+      log2_max_poc_lsb = r.Ue() + 4;
+    } else if (poc_type == 1) {
+      r.Bit();  // delta_pic_order_always_zero_flag
+      r.Se();   // offset_for_non_ref_pic
+      r.Se();   // offset_for_top_to_bottom_field
+      unsigned cycle = r.Ue();
+      for (unsigned i = 0; i < cycle && i < 256 && r.IsWithinBounds(); i++)
+        r.Se();
+    }
+    r.Ue();   // max_num_ref_frames
+    r.Bit();  // gaps_in_frame_num_value_allowed_flag
+    r.Ue();   // pic_width_in_mbs_minus1
+    r.Ue();   // pic_height_in_map_units_minus1
+    sps.frame_mbs_only = r.Bit();
+    if (!r.IsWithinBounds() || id > 31 || log2_max_frame_num > 16 || poc_type > 2 ||
+        log2_max_poc_lsb > 16)
+      return;
+    sps.log2_max_frame_num = log2_max_frame_num;
+    sps.poc_type = poc_type;
+    sps.log2_max_poc_lsb = log2_max_poc_lsb;
+    sps_[id] = sps;
+  } else if (type == 8) {  // PPS
+    unsigned id = r.Ue();
+    unsigned sps_id = r.Ue();
+    if (r.IsWithinBounds() && id < 256 && sps_id < 32)
+      pps_[id] = sps_id;
+  }
+}
+
+void H264ParameterSets::ReadExtradata(const AVCodecParameters &par) {
+  std::vector<uint8_t> annex_b;
+  const uint8_t *data = par.extradata;
+  int size = par.extradata ? par.extradata_size : 0;
+  if (NalLengthSize(par) != 0) {
+    annex_b = ExtradataParameterSets(par);
+    data = annex_b.data();
+    size = annex_b.size();
+  }
+  AVPacket packet = {};
+  packet.data = const_cast<uint8_t *>(data);  // only read
+  packet.size = size;
+  ForEachNal(packet, 0, [&](const uint8_t *nal, int nal_size) {
+    Read(nal, nal_size);
+    return true;
+  });
+}
+
+const H264ParameterSets::Sps *H264ParameterSets::SpsOfPps(unsigned pps_id) const {
+  auto pps = pps_.find(pps_id);
+  if (pps == pps_.end())
+    return nullptr;
+  auto sps = sps_.find(pps->second);
+  return sps != sps_.end() ? &sps->second : nullptr;
+}
+
+int RecoveryFrameNum(const PacketPicture &picture, bool &valid_recovery_point) {
+  if (picture.recovery_frame_cnt < 0 || picture.frame_num < 0)
+    return -1;
+  // as h264_field_start in libavcodec/h264_slice.c
+  if (picture.frame_num != picture.recovery_frame_cnt || !picture.intra)
+    valid_recovery_point = true;
+  if (!valid_recovery_point)
+    return picture.frame_num;
+  return (picture.frame_num + picture.recovery_frame_cnt) % picture.max_frame_num;
+}
+
+PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int length_size,
+                                H264ParameterSets *parameter_sets) {
   PacketPicture picture;
   if (codec_id == AV_CODEC_ID_HEVC) {
     ForEachNal(packet, length_size, [&](const uint8_t *nal, int size) {
@@ -677,16 +806,45 @@ PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int 
   ForEachNal(packet, length_size, [&](const uint8_t *nal, int size) {
     int type = nal[0] & 0x1F;
     if (type == 6) {  // SEI
-      picture.recovery_point = picture.recovery_point || HasRecoveryPointSei(nal + 1, size - 1);
+      if (picture.recovery_frame_cnt < 0)
+        picture.recovery_frame_cnt = RecoveryPointSei(nal + 1, size - 1);
+    } else if ((type == 7 || type == 8) && parameter_sets) {
+      parameter_sets->Read(nal, size);
     } else if (type >= 1 && type <= 5) {  // a slice, or a partition of one
-      if (picture.nal_type < 0)
+      bool first = picture.nal_type < 0;
+      if (first) {
         picture.nal_type = type;
+        picture.nal_ref_idc = (nal[0] >> 5) & 3;
+      }
       bool intra = false;
       if (type == 1 || type == 5) {
         RbspReader r(nal + 1, size - 1);
         r.Ue();  // first_mb_in_slice
         unsigned slice_type = r.Ue() % 5;
         intra = r.IsWithinBounds() && (slice_type == 2 || slice_type == 4);  // I, SI
+        unsigned pps_id = r.Ue();
+        const H264ParameterSets::Sps *sps =
+            first && parameter_sets && r.IsWithinBounds() ? parameter_sets->SpsOfPps(pps_id)
+                                                          : nullptr;
+        if (sps) {
+          if (sps->separate_colour_plane)
+            r.Bits(2);  // colour_plane_id
+          int frame_num = r.Bits(sps->log2_max_frame_num);
+          bool field = !sps->frame_mbs_only && r.Bit();  // field_pic_flag
+          if (field)
+            r.Bit();  // bottom_field_flag
+          if (type == 5)
+            r.Ue();  // idr_pic_id
+          int poc_lsb = sps->poc_type == 0 ? r.Bits(sps->log2_max_poc_lsb) : -1;
+          if (r.IsWithinBounds()) {
+            picture.frame_num = frame_num;
+            picture.max_frame_num = 1 << sps->log2_max_frame_num;
+            if (poc_lsb >= 0 && !field) {
+              picture.poc_lsb = poc_lsb;
+              picture.max_poc_lsb = 1 << sps->log2_max_poc_lsb;
+            }
+          }
+        }
       }
       all_intra = all_intra && intra;
     }
@@ -699,7 +857,7 @@ PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int 
 bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id, bool intra_start) {
   if (codec_id == AV_CODEC_ID_HEVC)
     return picture.nal_type >= 16 && picture.nal_type <= 21;  // IRAP
-  return picture.nal_type == 5 || (picture.nal_type >= 0 && picture.recovery_point) ||
+  return picture.nal_type == 5 || (picture.nal_type >= 0 && picture.recovery_frame_cnt >= 0) ||
          (intra_start && picture.intra);
 }
 
@@ -1024,21 +1182,49 @@ void FramesDecoderBase::BuildIndex() {
   // The packets until a picture that decoding can start from. If there is none, an H.264 stream
   // starts at its first intra picture, and one without that is indexed whole, as decoding may still
   // output its pictures (see detail::DecodingStart).
-  struct LeadInPacket {
+  struct HeldPacket {
     IndexEntry entry;
     int64_t duration;
     bool has_picture;
+    int poc_lsb, max_poc_lsb;  // see detail::PacketPicture
   };
-  std::vector<LeadInPacket> lead_in;
+  std::vector<HeldPacket> lead_in;
   int first_intra = -1;  // the first intra picture of the lead-in
   int64_t start_pts = AV_NOPTS_VALUE;
   // HEVC: the RASL pictures of a CRA or BLA picture that decoding starts from, before the next IRAP
   // picture, refer to the pictures before it
   bool skip_rasl = false;
-  // H.264: the pictures after a start picture that is not an IDR picture (e.g. the I-picture of an
-  // open GOP with a recovery point SEI) and shown before it refer to the pictures before it. Not
-  // known with timestamps in decoding order.
+  // H.264: the frame_num of the recovery point of a start picture with a recovery point SEI
+  // message (see detail::RecoveryFrameNum), until it is reached; -1 otherwise. The frames before
+  // it are not output: those decoded before it are held until then, and those shown before it
+  // are left out.
+  int recovery_frame = -1;
+  bool valid_recovery_point = false;
+  std::vector<HeldPacket> before_recovery;
+  detail::H264ParameterSets h264_parameter_sets;
+  if (codec_id == AV_CODEC_ID_H264)
+    h264_parameter_sets.ReadExtradata(codecpar);
+  // H.264: the pictures after the picture that the frames are shown from (the start, or its
+  // recovery point), if it is not an IDR picture (e.g. the I-picture of an open GOP with a
+  // recovery point SEI), and shown before it refer to the pictures before the start. With
+  // timestamps, until the next picture that decoding can start from (after which they may wrap
+  // around); in decoding order (AVI), by pic_order_cnt_lsb, until the first picture after it in
+  // display order.
   bool skip_shown_before_start = false;
+  int start_poc_lsb = -1, max_poc_lsb = -1;
+  bool poc_order = index_.decode_order_timestamps;
+  // The frames are shown from this picture on (see skip_shown_before_start)
+  auto show_from = [&](int64_t pts, const detail::PacketPicture &picture) {
+    start_pts = pts;
+    if (picture.nal_type == 5)
+      return;
+    if (!poc_order) {
+      skip_shown_before_start = true;
+    } else if (picture.poc_lsb >= 0) {
+      start_poc_lsb = picture.poc_lsb;
+      max_poc_lsb = picture.max_poc_lsb;
+    }
+  };
 
   // Adds a frame to the index, and the end of its packet to the stream end (FrameIndex::end_pts)
   auto add_frame = [&](const IndexEntry &frame, int64_t duration) {
@@ -1046,6 +1232,16 @@ void FramesDecoderBase::BuildIndex() {
       index_.end_pts = std::max<int64_t>(index_.end_pts, frame.pts + duration);
     index_.index.push_back(frame);
     ++num_frames_;
+  };
+  // Adds a held H.264 packet (the keyframes are found after the sort)
+  auto add_held = [&](const HeldPacket &p) {
+    if (p.entry.pts < 0) {
+      has_hidden_packets = true;
+      return;
+    }
+    add_frame(p.entry, p.duration);
+    if (!p.has_picture)
+      index_.may_have_frames_without_pictures = true;
   };
 
   while (true) {
@@ -1123,8 +1319,13 @@ void FramesDecoderBase::BuildIndex() {
     // Regular frame, not a flush frame
     entry.is_flush_frame = false;
 
-    if (!started || skip_rasl || skip_shown_before_start) {
-      auto picture = detail::ReadPacketPicture(*packet, codec_id, nal_length_size);
+    if (!started || skip_rasl || skip_shown_before_start || recovery_frame >= 0 ||
+        start_poc_lsb >= 0) {
+      auto picture = detail::ReadPacketPicture(
+          *packet, codec_id, nal_length_size,
+          codec_id == AV_CODEC_ID_H264 ? &h264_parameter_sets : nullptr);
+      HeldPacket held = {entry, packet->duration, packet->size > 0, picture.poc_lsb,
+                         picture.max_poc_lsb};
       // The next IDR picture or recovery point: the pictures after it do not refer to the pictures
       // before the start (and their timestamps may wrap around)
       if (started && skip_shown_before_start && detail::DecodingStart(picture, codec_id))
@@ -1133,22 +1334,45 @@ void FramesDecoderBase::BuildIndex() {
         if (!detail::DecodingStart(picture, codec_id)) {
           LOG_LINE << "Packet " << entry.decode_idx << " before the first picture that decoding "
                    << "can start from" << std::endl;
-          entry.last_keyframe_id = -1;  // no keyframe before it: it is not one either
+          held.entry.last_keyframe_id = -1;  // no keyframe before it: it is not one either
           if (picture.intra && first_intra < 0)
             first_intra = static_cast<int>(lead_in.size());
-          lead_in.push_back({entry, packet->duration, packet->size > 0});
+          lead_in.push_back(held);
           continue;
         }
         started = true;
-        start_pts = entry.pts;
         index_.first_decode_idx = entry.decode_idx;
         lead_in.clear();
         if (entry.decode_idx > 0)
           has_hidden_packets = true;  // the lead-in is not decoded, but a seek can land on it
         int type = picture.nal_type;
         skip_rasl = codec_id == AV_CODEC_ID_HEVC && (type <= 18 || type == 21);  // BLA or CRA
-        skip_shown_before_start =
-            codec_id == AV_CODEC_ID_H264 && type != 5 && !index_.decode_order_timestamps;
+        if (codec_id == AV_CODEC_ID_H264)
+          recovery_frame = detail::RecoveryFrameNum(picture, valid_recovery_point);
+        if (recovery_frame < 0)
+          show_from(entry.pts, picture);
+      } else if (recovery_frame >= 0) {
+        // Another recovery point, maybe an earlier one (as libavcodec takes it)
+        if (picture.recovery_frame_cnt >= 0 && picture.frame_num >= 0) {
+          int distance = (recovery_frame - picture.frame_num + picture.max_frame_num) %
+                         picture.max_frame_num;
+          int other = detail::RecoveryFrameNum(picture, valid_recovery_point);
+          if (distance > picture.recovery_frame_cnt)
+            recovery_frame = other;
+        }
+      } else if (start_poc_lsb >= 0) {
+        // In display order, before the picture that the frames are shown from, or after it
+        if (picture.poc_lsb >= 0 && picture.max_poc_lsb == max_poc_lsb) {
+          int diff = detail::PocLsbDiff(picture.poc_lsb, start_poc_lsb, max_poc_lsb);
+          if (diff < 0) {
+            LOG_LINE << "Leading picture " << entry.decode_idx << " of the first picture, skipping"
+                     << std::endl;
+            has_hidden_packets = true;
+            continue;
+          }
+          if (diff > 0)
+            start_poc_lsb = -1;
+        }
       } else if (!skip_rasl) {
         // H.264, the pictures shown before the start: below
       } else if (picture.nal_type >= 16 && picture.nal_type <= 21) {
@@ -1158,6 +1382,23 @@ void FramesDecoderBase::BuildIndex() {
                  << std::endl;
         has_hidden_packets = true;
         continue;
+      }
+      if (recovery_frame >= 0) {
+        // The recovery point: a reference picture with its frame_num, maybe the start itself
+        if (picture.frame_num != recovery_frame || picture.nal_ref_idc <= 0) {
+          LOG_LINE << "Packet " << entry.decode_idx << " before the recovery point" << std::endl;
+          before_recovery.push_back(held);
+          has_hidden_packets = true;
+          continue;
+        }
+        recovery_frame = -1;
+        show_from(entry.pts, picture);
+        // Those decoded before it and shown after it (not with timestamps in decoding order)
+        for (auto &p : before_recovery) {
+          if (!poc_order && p.entry.pts >= start_pts)
+            add_held(p);
+        }
+        before_recovery.clear();
       }
     }
     if (skip_shown_before_start && entry.pts < start_pts) {
@@ -1219,17 +1460,28 @@ void FramesDecoderBase::BuildIndex() {
       if (first > 0)
         has_hidden_packets = true;
     }
+    // in decoding order (AVI): the pictures shown before it, by pic_order_cnt_lsb (see
+    // skip_shown_before_start)
+    const HeldPacket *by_poc = first_intra >= 0 && poc_order && lead_in[first].poc_lsb >= 0
+                                   ? &lead_in[first] : nullptr;
     for (size_t i = first; i < lead_in.size(); i++) {
       const auto &p = lead_in[i];
-      bool leading = first_intra >= 0 && i > first && !index_.decode_order_timestamps &&
-                     p.entry.pts < start_pts;
-      if (leading || p.entry.pts < 0) {
+      bool leading = false;
+      if (first_intra >= 0 && i > first) {
+        if (!poc_order) {
+          leading = p.entry.pts < start_pts;
+        } else if (by_poc && p.poc_lsb >= 0 && p.max_poc_lsb == by_poc->max_poc_lsb) {
+          int diff = detail::PocLsbDiff(p.poc_lsb, by_poc->poc_lsb, by_poc->max_poc_lsb);
+          leading = diff < 0;
+          if (diff > 0)
+            by_poc = nullptr;
+        }
+      }
+      if (leading) {
         has_hidden_packets = true;
         continue;
       }
-      add_frame(p.entry, p.duration);
-      if (!p.has_picture)
-        index_.may_have_frames_without_pictures = true;
+      add_held(p);
     }
   }
 

@@ -1088,6 +1088,8 @@ bool FramesDecoderGpu::AvSeekFrame(int64_t timestamp, int frame_id) {
   // lands after it (e.g. a GOP before an IDR picture) decodes all the packets from there on.
   if (HasIndex() && index_.SeekDecodeIdx(frame_id) >= index_.first_decode_idx)
     skip_lead_in_ = false;
+  if (HasIndex() && index_.SeekDecodeIdx(frame_id) > index_.first_decode_idx)
+    from_stream_start_ = false;
   return true;
 }
 
@@ -1262,21 +1264,38 @@ bool FramesDecoderGpu::SendFrameToParser() {
   // the stream, or after a seek that lands there (e.g. for frame 0). The RASL pictures of an HEVC
   // CRA picture that decoding starts from are sent: the parser decodes them, without displaying
   // them, as after a seek to a CRA picture. The parameter sets of a skipped packet are sent: the
-  // pictures after it may need them.
+  // pictures after it may need them. With timestamps in decoding order (AVI), the labels come from
+  // the parser in display order: the leading pictures (by pic_order_cnt_lsb) are skipped only at
+  // the start of the stream, as the index leaves them out only there.
   auto codec_id = codec_params_->codec_id;
+  auto read_picture = [&]() {
+    if (nal_length_size_ < 0)
+      nal_length_size_ = detail::NalLengthSize(*codec_params_);
+    bool h264 = codec_id == AV_CODEC_ID_H264;
+    if (h264 && !h264_parameter_sets_read_) {
+      h264_parameter_sets_.ReadExtradata(*codec_params_);
+      h264_parameter_sets_read_ = true;
+    }
+    return detail::ReadPacketPicture(*packet_, codec_id, nal_length_size_,
+                                     h264 ? &h264_parameter_sets_ : nullptr);
+  };
   if (awaiting_start_) {
     if (HasIndex() && (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC)) {
-      if (nal_length_size_ < 0)
-        nal_length_size_ = detail::NalLengthSize(*codec_params_);
-      auto picture = detail::ReadPacketPicture(*packet_, codec_id, nal_length_size_);
+      auto picture = read_picture();
       bool start = detail::DecodingStart(picture, codec_id, index_.intra_start);
       if (!start && skip_lead_in_ && index_.first_decode_idx > 0) {
         LOG_LINE << "Skipping packet " << packet_->pts << " of the lead-in" << std::endl;
         SendParameterSets();
         return false;
       }
-      if (start && codec_id == AV_CODEC_ID_H264 && picture.nal_type != 5 && !labels_from_parser_)
-        skip_shown_before_ = packet_->pts;
+      if (start && codec_id == AV_CODEC_ID_H264 && picture.nal_type != 5) {
+        if (!labels_from_parser_) {
+          skip_shown_before_ = packet_->pts;
+        } else if (from_stream_start_ && picture.poc_lsb >= 0) {
+          skip_poc_before_ = picture.poc_lsb;
+          max_poc_lsb_ = picture.max_poc_lsb;
+        }
+      }
       // The bitstream filter adds the parameter sets of avcC/hvcC extradata only before some
       // pictures (in H.264, IDR pictures): a start at another one (e.g. at the beginning of a
       // copy cut at an open-GOP keyframe, or after a seek to one) gets them here
@@ -1286,8 +1305,20 @@ bool FramesDecoderGpu::SendFrameToParser() {
         ParseParameterSets(detail::ExtradataParameterSets(*codec_params_));
     }
     awaiting_start_ = false;
+  } else if (skip_poc_before_ >= 0) {
+    auto picture = read_picture();
+    if (picture.poc_lsb >= 0 && picture.max_poc_lsb == max_poc_lsb_) {
+      int diff = detail::PocLsbDiff(picture.poc_lsb, skip_poc_before_, max_poc_lsb_);
+      if (diff < 0) {
+        LOG_LINE << "Skipping a leading picture of the start" << std::endl;
+        SendParameterSets();
+        return false;
+      }
+      if (diff > 0)
+        skip_poc_before_ = -1;  // the pictures after it are shown after the start
+    }
   } else if (skip_shown_before_ != AV_NOPTS_VALUE) {
-    auto picture = detail::ReadPacketPicture(*packet_, codec_id, nal_length_size_);
+    auto picture = read_picture();
     if (detail::DecodingStart(picture, codec_id)) {
       // the next IDR picture or recovery point: the pictures after it do not refer to the
       // pictures before the start (and their timestamps may wrap around)
@@ -1685,6 +1716,8 @@ void FramesDecoderGpu::Flush() {
   awaiting_start_ = true;
   skip_lead_in_ = true;  // a reset: the start of the stream
   skip_shown_before_ = AV_NOPTS_VALUE;
+  skip_poc_before_ = -1;
+  from_stream_start_ = true;
   LOG_LINE << "Flush done" << std::endl;
 }
 

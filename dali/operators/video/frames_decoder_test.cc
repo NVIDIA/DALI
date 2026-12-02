@@ -3027,13 +3027,14 @@ TEST(NalFramingTest, DecodingStart) {
     append(recovery, sei, static_cast<int>(sei.size()));
     append(recovery, {0x01, 0xA0}, 50);  // a B slice
     EXPECT_TRUE(DecodingStartsAt(AV_CODEC_ID_H264, recovery, length_size)) << "recovery point";
-    // ...with recovery_frame_cnt 0 (the first ue(v) of the payload): with 1 (ue(v) "010"), the
-    // pictures are right only from a later picture on (gradual decoding refresh)
+    // ...with any recovery_frame_cnt (the first ue(v) of the payload): with 1 (ue(v) "010"),
+    // decoding starts there too, but the frames are output from a later picture on (gradual
+    // decoding refresh, see detail::RecoveryFrameNum)
     std::vector<uint8_t> later_sei = {0x06, 0x06, 0x01, 0x50, 0x80};
     std::vector<uint8_t> later_recovery;
     append(later_recovery, later_sei, static_cast<int>(later_sei.size()));
-    append(later_recovery, {0x41, 0x88}, 50);  // an I slice
-    EXPECT_FALSE(DecodingStartsAt(AV_CODEC_ID_H264, later_recovery, length_size))
+    append(later_recovery, {0x41, 0xC0}, 50);  // a P slice
+    EXPECT_TRUE(DecodingStartsAt(AV_CODEC_ID_H264, later_recovery, length_size))
         << "recovery point 1 frame later";
     // ...not other messages
     std::vector<uint8_t> other_sei = {0x06, 0x05, 0x03, 0x00, 0x00, 0x03, 0x06, 0x80};
@@ -3109,6 +3110,33 @@ TEST(NalFramingTest, ParameterSets) {
   std::vector<uint8_t> slice;
   AppendLengthPrefixedNal(slice, 4, {0x41, 0xC0}, 20);
   EXPECT_TRUE(parameter_sets(AV_CODEC_ID_H264, slice, 4).empty());
+}
+
+// Where libavcodec outputs the frames from after a recovery point SEI message (h264_field_start)
+TEST(NalFramingTest, RecoveryFrameNum) {
+  auto picture = [](int frame_num, int recovery_frame_cnt, bool intra) {
+    detail::PacketPicture p;
+    p.nal_type = 1;
+    p.intra = intra;
+    p.frame_num = frame_num;
+    p.max_frame_num = 16;
+    p.recovery_frame_cnt = recovery_frame_cnt;
+    return p;
+  };
+  bool valid = false;
+  EXPECT_EQ(detail::RecoveryFrameNum(picture(3, 5, false), valid), 8);
+  EXPECT_TRUE(valid);
+  EXPECT_EQ(detail::RecoveryFrameNum(picture(14, 5, false), valid), 3);  // modulo MaxFrameNum
+  // an I-picture whose frame_num is the count, before any other recovery point: the picture
+  // itself
+  valid = false;
+  EXPECT_EQ(detail::RecoveryFrameNum(picture(5, 5, true), valid), 5);
+  EXPECT_FALSE(valid);
+  EXPECT_EQ(detail::RecoveryFrameNum(picture(2, 5, true), valid), 7);
+  EXPECT_EQ(detail::RecoveryFrameNum(picture(5, 5, true), valid), 10);  // after a valid one
+  // without a recovery point, or without frame_num (no parameter sets)
+  EXPECT_EQ(detail::RecoveryFrameNum(picture(3, -1, false), valid), -1);
+  EXPECT_EQ(detail::RecoveryFrameNum(picture(-1, 5, false), valid), -1);
 }
 
 // What the GPU decoder sends before a picture that the bitstream filter adds no parameter sets to
