@@ -456,18 +456,14 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
 
   // Decoding (re)starts with the next packet sent to the parser (see SendFrameToParser)
   bool awaiting_start_ = true;
-  // ...and it may start in the lead-in of the index (FrameIndex::first_decode_idx): at the start of
-  // the stream, or after a seek that lands there. Until the first picture that decoding can start
-  // from, the packets are not sent to the parser.
-  bool skip_lead_in_ = true;
-  // H.264: decoding started at a picture that is not an IDR picture, with this pts: the pictures
-  // shown before it (its leading pictures) are not sent to the parser; AV_NOPTS_VALUE otherwise
-  int64_t skip_shown_before_ = AV_NOPTS_VALUE;
-  // With labels from the parser (AVI): the pic_order_cnt_lsb of a start that is not an IDR picture,
-  // while the pictures before it in display order may follow (see SendFrameToParser); -1 otherwise
-  int skip_poc_before_ = -1, max_poc_lsb_ = -1;
-  // Decoding started at the start of the stream (not after a seek past it)
+  // ...from the start of the stream: after a reset, or a seek that lands in the lead-in of the
+  // index (FrameIndex::first_decode_idx) or on its start, rather than after the start. In the
+  // lead-in, the packets until the first picture that decoding can start from are not sent to the
+  // parser.
   bool from_stream_start_ = true;
+  // H.264: the leading pictures of a start that is not an IDR picture, which are not sent to the
+  // parser (see SendFrameToParser)
+  detail::LeadingPictureFilter leading_;
   detail::H264ParameterSets h264_parameter_sets_;
   bool h264_parameter_sets_read_ = false;
   int nal_length_size_ = -1;  // see detail::NalLengthSize; -1 until it is needed

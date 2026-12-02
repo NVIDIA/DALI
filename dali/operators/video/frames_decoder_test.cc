@@ -3069,6 +3069,20 @@ TEST(NalFramingTest, DecodingStart) {
   }
 }
 
+// Annex B: two start codes in a row, or zeros before a start code, are not a NAL unit (whose first
+// byte would read as an HEVC TRAIL_N slice)
+TEST(NalFramingTest, EmptyNalUnits) {
+  for (auto &before : {std::vector<uint8_t>{0, 0, 1}, std::vector<uint8_t>{0, 0, 1, 0, 0}}) {
+    std::vector<uint8_t> hevc = before;
+    AppendAnnexBNal(hevc, {0x2A, 0x01}, 50);  // CRA picture
+    EXPECT_TRUE(DecodingStartsAt(AV_CODEC_ID_HEVC, hevc, 0)) << before.size() << " bytes before";
+    EXPECT_EQ(KeyframeNalType(AV_CODEC_ID_HEVC, hevc, hevc.size(), 0), 21);
+    std::vector<uint8_t> h264 = before;
+    AppendAnnexBNal(h264, {0x65, 0xB8}, 50);  // IDR picture
+    EXPECT_TRUE(DecodingStartsAt(AV_CODEC_ID_H264, h264, 0)) << before.size() << " bytes before";
+  }
+}
+
 // What the GPU decoder sends of the packets that it does not decode: their parameter sets
 TEST(NalFramingTest, ParameterSets) {
   auto parameter_sets = [](AVCodecID codec, const std::vector<uint8_t> &data, int length_size) {
@@ -3295,8 +3309,8 @@ detail::PacketPicture ReadPicture(const std::vector<std::vector<uint8_t>> &nals,
 
 }  // namespace
 
-// frame_num and pic_order_cnt_lsb from the slice header, with the parameter sets in the packet
-TEST(H264SliceHeaderTest, FrameNumAndPocLsb) {
+// pic_order_cnt_lsb from the slice header, with the parameter sets in the packet
+TEST(H264SliceHeaderTest, PocLsb) {
   SpsParams sps;
   sps.log2_max_frame_num = 6;
   sps.log2_max_poc_lsb = 8;
@@ -3308,8 +3322,6 @@ TEST(H264SliceHeaderTest, FrameNumAndPocLsb) {
   auto picture = ReadPicture({Sps(sps), Pps(0, 0), Slice(sps, slice)}, ps);
   EXPECT_EQ(picture.nal_type, 5);
   EXPECT_TRUE(picture.intra);
-  EXPECT_EQ(picture.frame_num, 0);
-  EXPECT_EQ(picture.max_frame_num, 64);
   EXPECT_EQ(picture.poc_lsb, 10);
   EXPECT_EQ(picture.max_poc_lsb, 256);
   // the next packet, with the parameter sets read before; with zeros that need emulation
@@ -3322,20 +3334,16 @@ TEST(H264SliceHeaderTest, FrameNumAndPocLsb) {
   picture = ReadPicture({Slice(sps, slice)}, ps);
   EXPECT_EQ(picture.nal_type, 1);
   EXPECT_FALSE(picture.intra);
-  EXPECT_EQ(picture.frame_num, 0);
-  EXPECT_EQ(picture.max_frame_num, 65536);
   EXPECT_EQ(picture.poc_lsb, 1);
   EXPECT_EQ(picture.max_poc_lsb, 65536);
   slice.frame_num = 40000;
   slice.poc_lsb = 65535;
   picture = ReadPicture({Slice(sps, slice)}, ps);
-  EXPECT_EQ(picture.frame_num, 40000);
   EXPECT_EQ(picture.poc_lsb, 65535);
   // without parameter sets: unknown
   detail::H264ParameterSets none;
   picture = ReadPicture({Slice(sps, slice)}, none);
   EXPECT_EQ(picture.nal_type, 1);
-  EXPECT_EQ(picture.frame_num, -1);
   EXPECT_EQ(picture.poc_lsb, -1);
 }
 
@@ -3356,10 +3364,6 @@ TEST(H264SliceHeaderTest, HighProfilesAndScalingLists) {
         slice.poc_lsb = 99;
         detail::H264ParameterSets ps;
         auto picture = ReadPicture({Sps(sps), Pps(0, 0), Slice(sps, slice)}, ps);
-        EXPECT_EQ(picture.frame_num, 300) << "profile_idc " << profile << ", scaling lists "
-                                          << scaling_lists << ", chroma_format_idc "
-                                          << chroma_format_idc;
-        EXPECT_EQ(picture.max_frame_num, 512) << "profile_idc " << profile;
         EXPECT_EQ(picture.poc_lsb, 99) << "profile_idc " << profile << ", scaling lists "
                                        << scaling_lists << ", chroma_format_idc "
                                        << chroma_format_idc;
@@ -3383,7 +3387,6 @@ TEST(H264SliceHeaderTest, SeparateColourPlanes) {
       slice.poc_lsb = 6;
       detail::H264ParameterSets ps;
       auto picture = ReadPicture({Sps(sps), Pps(0, 0), Slice(sps, slice)}, ps);
-      EXPECT_EQ(picture.frame_num, 13) << "profile_idc " << profile << ", plane " << plane;
       EXPECT_EQ(picture.poc_lsb, 6) << "profile_idc " << profile << ", plane " << plane;
     }
   }
@@ -3405,7 +3408,6 @@ TEST(H264SliceHeaderTest, Fields) {
       slice.poc_lsb = 21;
       detail::H264ParameterSets ps;
       auto picture = ReadPicture({Sps(sps), Pps(0, 0), Slice(sps, slice)}, ps);
-      EXPECT_EQ(picture.frame_num, slice.frame_num) << "IDR " << idr << ", field " << field;
       EXPECT_EQ(picture.poc_lsb, 21) << "IDR " << idr << ", field " << field;
       EXPECT_EQ(picture.max_poc_lsb, 64) << "IDR " << idr << ", field " << field;
     }
@@ -3421,18 +3423,22 @@ TEST(H264SliceHeaderTest, Fields) {
   EXPECT_EQ(picture.poc_lsb, 20);
 }
 
-// pic_order_cnt_type 1 and 2 have no pic_order_cnt_lsb (the picture order follows frame_num)
+// pic_order_cnt_type 1 and 2 have no pic_order_cnt_lsb (the picture order follows frame_num); the
+// SPS fields after them are read too
 TEST(H264SliceHeaderTest, PocTypes1And2) {
   for (unsigned poc_type : {1u, 2u}) {
     SpsParams sps;
     sps.poc_type = poc_type;
     sps.log2_max_frame_num = 5;
+    sps.frame_mbs_only = false;
     SliceParams slice;
     slice.frame_num = 17;
     detail::H264ParameterSets ps;
     auto picture = ReadPicture({Sps(sps), Pps(0, 0), Slice(sps, slice)}, ps);
-    EXPECT_EQ(picture.frame_num, 17) << "pic_order_cnt_type " << poc_type;
-    EXPECT_EQ(picture.max_frame_num, 32) << "pic_order_cnt_type " << poc_type;
+    ASSERT_NE(ps.SpsOfPps(0), nullptr);
+    EXPECT_EQ(ps.SpsOfPps(0)->poc_type, static_cast<int>(poc_type));
+    EXPECT_EQ(ps.SpsOfPps(0)->log2_max_frame_num, 5);
+    EXPECT_FALSE(ps.SpsOfPps(0)->frame_mbs_only) << "pic_order_cnt_type " << poc_type;
     EXPECT_EQ(picture.poc_lsb, -1) << "pic_order_cnt_type " << poc_type;
     EXPECT_EQ(picture.max_poc_lsb, -1) << "pic_order_cnt_type " << poc_type;
   }
@@ -3460,20 +3466,16 @@ TEST(H264SliceHeaderTest, SeveralParameterSets) {
   slice.poc_lsb = 1000;
   slice.pps_id = 5;
   auto picture = ReadPicture({Slice(sps3, slice)}, ps);
-  EXPECT_EQ(picture.frame_num, 200);
-  EXPECT_EQ(picture.max_frame_num, 256);
   EXPECT_EQ(picture.poc_lsb, 1000);
   EXPECT_EQ(picture.max_poc_lsb, 1024);
   slice.frame_num = 9;
   slice.poc_lsb = 30;
   slice.pps_id = 0;
   picture = ReadPicture({Slice(sps0, slice)}, ps);
-  EXPECT_EQ(picture.frame_num, 9);
-  EXPECT_EQ(picture.max_frame_num, 16);
   EXPECT_EQ(picture.poc_lsb, 30);
   // PPS 0 now names SPS 3
   picture = ReadPicture({Pps(0, 3), Slice(sps3, slice)}, ps);
-  EXPECT_EQ(picture.max_frame_num, 256);
+  EXPECT_EQ(picture.max_poc_lsb, 1024);
   EXPECT_EQ(picture.poc_lsb, 30);
   // SPS 3 replaced
   sps3.log2_max_poc_lsb = 4;
@@ -3495,11 +3497,54 @@ TEST(H264SliceHeaderTest, PpsBeforeItsSps) {
   detail::H264ParameterSets ps;
   auto picture = ReadPicture({Pps(2, 7), Slice(sps, slice)}, ps);
   EXPECT_EQ(ps.SpsOfPps(2), nullptr);
-  EXPECT_EQ(picture.frame_num, -1);
   EXPECT_EQ(picture.poc_lsb, -1);
   picture = ReadPicture({Sps(sps), Slice(sps, slice)}, ps);
-  EXPECT_EQ(picture.frame_num, 513);
   EXPECT_EQ(picture.poc_lsb, 3);
+}
+
+// The leading pictures of a start: by timestamp, or by pic_order_cnt_lsb (AVI), until the next
+// start
+TEST(LeadingPictureFilterTest, LeadingPictures) {
+  auto picture = [](int nal_type, int poc_lsb = -1, int recovery_frame_cnt = -1) {
+    detail::PacketPicture p;
+    p.nal_type = nal_type;
+    p.poc_lsb = poc_lsb;
+    p.max_poc_lsb = poc_lsb >= 0 ? 16 : -1;
+    p.recovery_frame_cnt = recovery_frame_cnt;
+    return p;
+  };
+  auto h264 = AV_CODEC_ID_H264;
+  detail::LeadingPictureFilter by_timestamp;
+  by_timestamp.Start(picture(1, -1, 0), h264, 100);  // a recovery point
+  EXPECT_TRUE(by_timestamp.Active());
+  EXPECT_TRUE(by_timestamp.Skip(picture(1), h264, 90));
+  EXPECT_FALSE(by_timestamp.Skip(picture(1), h264, 110));
+  EXPECT_TRUE(by_timestamp.Skip(picture(1), h264, 95));  // until the next start
+  EXPECT_FALSE(by_timestamp.Skip(picture(1), h264, AV_NOPTS_VALUE));
+  EXPECT_FALSE(by_timestamp.Skip(picture(5), h264, 0));  // an IDR picture: wrapped around
+  EXPECT_FALSE(by_timestamp.Active());
+  EXPECT_FALSE(by_timestamp.Skip(picture(1), h264, 10));
+  // not at an IDR picture, nor in HEVC
+  by_timestamp.Start(picture(5), h264, 100);
+  EXPECT_FALSE(by_timestamp.Active());
+  by_timestamp.Start(picture(21), AV_CODEC_ID_HEVC, 100);
+  EXPECT_FALSE(by_timestamp.Active());
+
+  detail::LeadingPictureFilter by_poc(true);
+  by_poc.Start(picture(1, 8, 0), h264, 0);
+  EXPECT_TRUE(by_poc.Skip(picture(1, 4), h264, 1));
+  EXPECT_TRUE(by_poc.Skip(picture(1, 6), h264, 2));
+  EXPECT_FALSE(by_poc.Skip(picture(1), h264, 3));  // unknown
+  EXPECT_FALSE(by_poc.Skip(picture(1, 12), h264, 4));  // after the start: no more leading ones
+  EXPECT_FALSE(by_poc.Active());
+  EXPECT_FALSE(by_poc.Skip(picture(1, 4), h264, 5));
+  // the next start resets the order
+  by_poc.Start(picture(1, 8, 0), h264, 0);
+  EXPECT_FALSE(by_poc.Skip(picture(5, 0), h264, 1));
+  EXPECT_FALSE(by_poc.Skip(picture(1, 4), h264, 2));
+  // without pic_order_cnt_lsb (pic_order_cnt_type 1 or 2): unknown
+  by_poc.Start(picture(1, -1, 0), h264, 0);
+  EXPECT_FALSE(by_poc.Active());
 }
 
 // Which way pic_order_cnt_lsb goes (H.264 8.2.1.1): half the range is after

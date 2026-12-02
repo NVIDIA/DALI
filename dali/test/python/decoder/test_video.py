@@ -2033,15 +2033,21 @@ def non_idr_reference_frames(codec):
     decoder's there: 6-16% of the values differ by more than 2 levels, which makes a tolerance
     hide anything below that. With the same conversion only the floating point rounding differs.
     """
-    container = av.open(non_idr_videos[codec])
+    return pyav_bt601_frames(non_idr_videos[codec])
+
+
+def pyav_bt601_frames(path):
+    """The frames that PyAV decodes, converted to RGB like the GPU video decoder (see
+    non_idr_reference_frames)"""
     frames = []
-    for frame in container.decode(container.streams.video[0]):
-        h, w = frame.height, frame.width
-        planes = frame.to_ndarray(format="yuv420p")
-        y = planes[:h].astype(np.float32)
-        u = planes[h : h + h // 4].reshape(h // 2, w // 2).astype(np.float32)
-        v = planes[h + h // 4 :].reshape(h // 2, w // 2).astype(np.float32)
-        frames.append(yuv420_to_rgb_bt601(y, u, v))
+    with av.open(path) as container:
+        for frame in container.decode(container.streams.video[0]):
+            h, w = frame.height, frame.width
+            planes = frame.to_ndarray(format="yuv420p")
+            y = planes[:h].astype(np.float32)
+            u = planes[h : h + h // 4].reshape(h // 2, w // 2).astype(np.float32)
+            v = planes[h + h // 4 :].reshape(h // 2, w // 2).astype(np.float32)
+            frames.append(yuv420_to_rgb_bt601(y, u, v))
     return np.stack(frames)
 
 
@@ -2199,6 +2205,9 @@ class DecodableStart(Enum):
     # GPU decoder does not decode the pictures after it), so the frames are those from the IDR
     # picture on
     H264_GDR_THEN_IDR = "h264_gdr_then_idr"
+    # HEVC with closed GOPs, from the packet after an IDR picture (a lead-in), then an IDR_W_RADL
+    # picture with RADL pictures, which refer to it only, and are shown (see radl_clip)
+    HEVC_RADL = "hevc_radl"
 
 
 def avcc_to_annex_b(data, length_size=4, strip_sei=False):
@@ -2339,27 +2348,101 @@ def copy_packets(src_path, first_packet, dst_path, format):
 
 
 @contextlib.contextmanager
-def gradual_decoding_refresh_clip():
-    """An H.264 clip with gradual decoding refresh (x264 intra refresh: no intra pictures after the
-    first IDR one, recovery points with recovery_frame_cnt > 0), re-encoded from the frames of the
-    H.264 non-IDR clip"""
+def reencoded_clip(encoder, options, scale=1):
+    """The frames of the H.264 non-IDR clip re-encoded to MP4 with the encoder (libx264, libx265)
+    and its options, `scale` times their size"""
     with av.open(non_idr_videos[Codec.H264]) as container:
         frames = [f.to_ndarray(format="yuv420p") for f in container.decode(video=0)]
     handle, path = tempfile.mkstemp(suffix=".mp4")
     os.close(handle)
     try:
         with av.open(path, "w", format="mp4") as out:
-            stream = out.add_stream("libx264", rate=25)
-            stream.width, stream.height = frames[0].shape[1], frames[0].shape[0] * 2 // 3
+            stream = out.add_stream(encoder, rate=25)
+            width, height = frames[0].shape[1], frames[0].shape[0] * 2 // 3
+            stream.width, stream.height = width * scale, height * scale
             stream.pix_fmt = "yuv420p"
-            stream.codec_context.options = {"x264-params": "intra-refresh=1:keyint=20"}
+            stream.codec_context.options = options
             for i, data in enumerate(frames):
                 frame = av.VideoFrame.from_ndarray(data, format="yuv420p")
+                if scale != 1:
+                    frame = frame.reformat(width=width * scale, height=height * scale)
                 frame.pts = i
                 for packet in stream.encode(frame):
                     out.mux(packet)
             for packet in stream.encode():
                 out.mux(packet)
+        yield path
+    finally:
+        os.remove(path)
+
+
+def sei_recovery_frame_counts(packet):
+    """The recovery_frame_cnt of the recovery point SEI messages of an H.264 packet of an MP4 file
+    (4-byte length-prefixed NAL units)"""
+    data, pos, counts = bytes(packet), 0, []
+    while pos + 4 <= len(data):
+        size = int.from_bytes(data[pos : pos + 4], "big")
+        nal = data[pos + 4 : pos + 4 + size]
+        pos += 4 + size
+        if not nal or nal[0] & 0x1F != 6:
+            continue
+        rbsp = re.sub(b"\0\0\3", b"\0\0", nal[1:])  # without emulation prevention bytes
+        i = 0
+        while i < len(rbsp) and rbsp[i] != 0x80:  # until rbsp_trailing_bits
+            payload_type = payload_size = 0
+            while rbsp[i] == 0xFF:
+                payload_type, i = payload_type + 255, i + 1
+            payload_type, i = payload_type + rbsp[i], i + 1
+            while rbsp[i] == 0xFF:
+                payload_size, i = payload_size + 255, i + 1
+            payload_size, i = payload_size + rbsp[i], i + 1
+            if payload_type == 6:  # recovery point: recovery_frame_cnt, ue(v), first
+                bits = "".join(f"{b:08b}" for b in rbsp[i : i + payload_size])
+                zeros = bits.index("1")
+                counts.append(int(bits[zeros : 2 * zeros + 1], 2) - 1)
+            i += payload_size
+    return counts
+
+
+@contextlib.contextmanager
+def gradual_decoding_refresh_clip():
+    """An H.264 clip with gradual decoding refresh (x264 intra refresh: no intra pictures after the
+    first IDR one, recovery points with recovery_frame_cnt > 0), re-encoded from the frames of the
+    H.264 non-IDR clip"""
+    with reencoded_clip("libx264", {"x264-params": "intra-refresh=1:keyint=20"}) as path:
+        with av.open(path) as container:
+            packets = [p for p in container.demux(video=0) if p.size]
+        types = [nal_unit_types(p, Codec.H264) for p in packets]
+        assert [i for i, t in enumerate(types) if 5 in t] == [0], "one IDR picture, the first"
+        counts = [c for p in packets[1:] for c in sei_recovery_frame_counts(p)]
+        assert counts and min(counts) > 0, f"recovery points with a count only: {counts}"
+        yield path
+
+
+@contextlib.contextmanager
+def radl_clip():
+    """An HEVC clip with closed GOPs (an IDR_W_RADL picture every 24 frames) whose IDR pictures have
+    RADL pictures (decodable leading pictures), re-encoded from the frames of the H.264 non-IDR
+    clip, twice their size (NVDEC decodes HEVC from 144x144 on); and the packet of its first
+    IDR_W_RADL picture (after the IDR_N_LP picture that it starts with)"""
+    params = "log-level=none:keyint=24:min-keyint=24:scenecut=0:no-open-gop=1:radl=2:bframes=3"
+    with reencoded_clip("libx265", {"x265-params": params}, scale=2) as path:
+        with av.open(path) as container:
+            types = [nal_unit_types(p, Codec.HEVC) for p in container.demux(video=0) if p.size]
+        idr = [i for i, t in enumerate(types) if 19 in t]
+        assert idr and idr[0] > 1, idr
+        assert any(t in (6, 7) for t in types[idr[0] + 1]), "RADL pictures after the IDR picture"
+        yield path, idr[0]
+
+
+@contextlib.contextmanager
+def radl_clip_from_second_idr():
+    """radl_clip from its IDR_W_RADL picture, in MPEG-TS"""
+    handle, path = tempfile.mkstemp(suffix=".ts")
+    os.close(handle)
+    try:
+        with radl_clip() as (clip, idr):
+            remux_from_packet(clip, idr, path)
         yield path
     finally:
         os.remove(path)
@@ -2416,6 +2499,9 @@ def decodable_start_file(case):
         elif case == DecodableStart.H264_GDR_THEN_IDR:
             with gradual_decoding_refresh_clip() as clip:
                 remux_parts([(clip, 1, None), (clip, 0, None)], path)
+        elif case == DecodableStart.HEVC_RADL:
+            with radl_clip() as (clip, _):
+                remux_from_packet(clip, 1, path)
         elif case in (DecodableStart.HEVC_MID_GOP, DecodableStart.HEVC_MID_GOP_MP4):
             # from the packet after the IDR picture
             if format == "mpegts":
@@ -2457,21 +2543,6 @@ def decodable_start_file(case):
         os.remove(path)
 
 
-def pyav_bt601_frames(path):
-    """The frames that PyAV decodes, converted to RGB like the GPU video decoder (see
-    non_idr_reference_frames)"""
-    frames = []
-    with av.open(path) as container:
-        for frame in container.decode(container.streams.video[0]):
-            h, w = frame.height, frame.width
-            planes = frame.to_ndarray(format="yuv420p")
-            y = planes[:h].astype(np.float32)
-            u = planes[h : h + h // 4].reshape(h // 2, w // 2).astype(np.float32)
-            v = planes[h + h // 4 :].reshape(h // 2, w // 2).astype(np.float32)
-            frames.append(yuv420_to_rgb_bt601(y, u, v))
-    return np.stack(frames)
-
-
 # The frames that DALI returns, and the frames of the stream (packets)
 decodable_start_counts = {
     DecodableStart.H264_MID_GOP: (40, 42),
@@ -2488,6 +2559,7 @@ decodable_start_counts = {
     DecodableStart.HEVC_MID_GOP_MP4: (52, 63),
     DecodableStart.H264_OPEN_GOP_THEN_IDR_AVI: (65, 67),
     DecodableStart.H264_GDR_THEN_IDR: (64, 127),
+    DecodableStart.HEVC_RADL: (42, 63),
 }
 # The cases without a recovery point, which FFmpeg does not decode (the one difference from
 # FFmpeg: DALI starts at the first intra picture)
@@ -2496,7 +2568,7 @@ decodable_start_no_recovery_point = (
     DecodableStart.H264_INTRA_AFTER_LEAD_IN,
 )
 # The cases whose frames are those of another case (or of a file), which PyAV decodes: the cases
-# without a recovery point, HEVC from before a CRA picture, where some versions of FFmpeg also
+# without a recovery point, HEVC from before an IRAP picture, where some versions of FFmpeg also
 # output the pictures before it (with the missing pictures that they refer to made up), and gradual
 # decoding refresh before an IDR picture (the second difference from FFmpeg: the frames from the
 # IDR picture on, those of the clip with gradual decoding refresh)
@@ -2506,14 +2578,19 @@ decodable_start_same_frames = {
     DecodableStart.HEVC_MID_GOP: DecodableStart.HEVC_CRA,
     DecodableStart.HEVC_MID_GOP_MP4: DecodableStart.HEVC_CRA,
     DecodableStart.H264_GDR_THEN_IDR: gradual_decoding_refresh_clip,
+    DecodableStart.HEVC_RADL: radl_clip_from_second_idr,
 }
 
 
+@lru_cache(maxsize=None)
 def decodable_start_reference(case):
-    """The frames that DALI is to return for the case: the frames that PyAV decodes"""
+    """The frames that DALI is to return for the case: the frames that PyAV decodes (read-only, as
+    they are shared by the tests)"""
     case = decodable_start_same_frames.get(case, case)
     with case() if callable(case) else decodable_start_file(case) as path:
-        return pyav_bt601_frames(path)
+        frames = pyav_bt601_frames(path)
+    frames.flags.writeable = False
+    return frames
 
 
 def assert_frames_match_pyav(frames, frame_nums, reference, what):
@@ -2610,7 +2687,8 @@ def test_decodable_start_reader(case, sequence_length):
 def test_decodable_start_parameter_sets_in_lead_in():
     """The decoder gets the parameter sets of the lead-in that it skips: H.264 from the packet after
     an IDR picture, with the SPS and PPS only in that packet, P- and B-pictures, then an I-picture
-    with a recovery point"""
+    with a recovery point. Read in a row only (not a DecodableStart case): a seek to frame 0 lands
+    on that I-picture, after the parameter sets, which the decoder does not keep across a seek."""
     skip_if_m60()
     handle, path = tempfile.mkstemp(suffix=".ts")
     os.close(handle)

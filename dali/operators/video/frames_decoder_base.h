@@ -97,8 +97,10 @@ struct FrameIndex {
    */
   int first_decode_idx = 0;
   /**
-   * @brief An H.264 stream without IDR pictures and recovery points: decoding starts at its first
-   * intra picture (see detail::DecodingStart), if it has one.
+   * @brief An H.264 stream without IDR pictures and recovery points with a zero
+   * recovery_frame_cnt (e.g. a stream with gradual decoding refresh only): decoding starts at its
+   * first intra picture (see detail::DecodingStart), if it has one. Without one, no picture is
+   * known to start from, and the whole stream is indexed (first_decode_idx 0).
    */
   bool intra_start = false;
 
@@ -273,6 +275,45 @@ class AVUniquePtr : public UniqueHandle<T *, AVUniquePtr<T>> {
 
 namespace detail {
 
+// NAL unit types (H.264 Table 7-1, HEVC Table 7-1)
+enum H264NalType : int {
+  kH264NonIdrSlice = 1,
+  kH264IdrSlice = 5,
+  kH264Sei = 6,
+  kH264Sps = 7,
+  kH264Pps = 8,
+};
+enum HevcNalType : int {
+  kHevcRaslN = 8,
+  kHevcRaslR = 9,
+  kHevcBlaWLp = 16,
+  kHevcBlaNLp = 18,
+  kHevcIdrWRadl = 19,
+  kHevcIdrNLp = 20,
+  kHevcCra = 21,
+  kHevcVps = 32,  // the first non-VCL type: the types before it are slices
+  kHevcSps = 33,
+  kHevcPps = 34,
+};
+
+inline int H264NalTypeOf(uint8_t header) {
+  return header & 0x1F;
+}
+inline int HevcNalTypeOf(uint8_t header) {
+  return (header >> 1) & 0x3F;
+}
+inline bool IsHevcIrap(int type) {
+  return type >= kHevcBlaWLp && type <= kHevcCra;
+}
+inline bool IsHevcRasl(int type) {
+  return type == kHevcRaslN || type == kHevcRaslR;
+}
+// An IRAP picture that may have RASL pictures: a BLA picture that may have leading pictures, or a
+// CRA picture
+inline bool HevcMayHaveRasl(int type) {
+  return (type >= kHevcBlaWLp && type <= kHevcBlaNLp) || type == kHevcCra;
+}
+
 /**
  * @brief The size of the length that precedes each NAL unit in the packets of an H.264 or HEVC
  * stream (from its avcC/hvcC extradata), or 0 if start codes precede them (Annex B). Extradata
@@ -286,8 +327,8 @@ DLL_PUBLIC int NalLengthSize(const AVCodecParameters &par);
  *
  * @param length_size The size of the length before each NAL unit, or 0 for start codes
  *        (see NalLengthSize)
- * @param nal_type If there is such a NAL unit, set to the type of the first one (in H.264 5, in
- *        HEVC 16 to 21; 20 is IDR_N_LP)
+ * @param nal_type If there is such a NAL unit, set to the type of the first one (kH264IdrSlice,
+ *        or an HEVC IRAP type)
  */
 DLL_PUBLIC bool HasKeyframeNal(const AVPacket &packet, AVCodecID codec_id, int length_size,
                                int *nal_type);
@@ -304,15 +345,14 @@ struct PacketPicture {
   // one (gradual decoding refresh)
   int recovery_frame_cnt = -1;
   // H.264, from the header of its first slice (with the parameter sets that it refers to, see
-  // H264ParameterSets): frame_num and pic_order_cnt_lsb (only with pic_order_cnt_type 0; of the
-  // first field of a field pair), and the sizes of their ranges; -1 if unknown
-  int frame_num = -1, max_frame_num = -1;
+  // H264ParameterSets): pic_order_cnt_lsb (only with pic_order_cnt_type 0; of the first field of a
+  // field pair), and the size of its range; -1 if unknown
   int poc_lsb = -1, max_poc_lsb = -1;
 };
 
 /**
  * @brief The H.264 parameter sets of a stream, as far as the slice headers need them to give
- * frame_num and pic_order_cnt_lsb (see PacketPicture).
+ * pic_order_cnt_lsb (see PacketPicture).
  */
 class DLL_PUBLIC H264ParameterSets {
  public:
@@ -378,6 +418,46 @@ inline int PocLsbDiff(int a, int b, int max_poc_lsb) {
  */
 DLL_PUBLIC bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id,
                               bool intra_start = false);
+
+/**
+ * @brief Tells the leading pictures of an H.264 start that is not an IDR picture (e.g. the
+ * I-picture of an open GOP with a recovery point SEI): the pictures after it in decoding order and
+ * shown before it, which refer to the pictures before it. Neither libavcodec nor NVDEC outputs
+ * them, so the index leaves them out and the GPU decoder does not send them to the parser.
+ *
+ * With timestamps, they are those with an earlier timestamp, until the next picture that decoding
+ * can start from (after which the timestamps may wrap around). With timestamps in decoding order
+ * (AVI), they are told by pic_order_cnt_lsb, until the first picture after the start in display
+ * order or the next picture that decoding can start from (where pic_order_cnt_lsb starts over).
+ * A memory_management_control_operation 5 also resets the order, but it is not read: such a stream
+ * may lose some of these pictures. Not for HEVC, whose decodable leading pictures (RADL) are
+ * output, and whose RASL pictures are told by their type.
+ */
+class DLL_PUBLIC LeadingPictureFilter {
+ public:
+  /** @param poc_order The timestamps are in decoding order (FrameIndex::decode_order_timestamps) */
+  explicit LeadingPictureFilter(bool poc_order = false) : poc_order_(poc_order) {}
+
+  /**
+   * @brief Decoding starts at the picture, with this timestamp (its pts, or its dts without one).
+   */
+  void Start(const PacketPicture &picture, AVCodecID codec_id, int64_t timestamp);
+  /** @brief Whether the pictures that follow are to be read (see Skip). */
+  bool Active() const {
+    return start_timestamp_ != AV_NOPTS_VALUE || start_poc_lsb_ >= 0;
+  }
+  /** @brief Whether the next picture, in decoding order, is a leading picture of the start. */
+  bool Skip(const PacketPicture &picture, AVCodecID codec_id, int64_t timestamp);
+  void Reset() {
+    start_timestamp_ = AV_NOPTS_VALUE;
+    start_poc_lsb_ = max_poc_lsb_ = -1;
+  }
+
+ private:
+  bool poc_order_;
+  int64_t start_timestamp_ = AV_NOPTS_VALUE;
+  int start_poc_lsb_ = -1, max_poc_lsb_ = -1;
+};
 
 /**
  * @brief The parameter set NAL units of an H.264 (SPS, PPS) or HEVC (VPS, SPS, PPS) packet, each

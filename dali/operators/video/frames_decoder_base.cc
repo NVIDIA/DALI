@@ -17,6 +17,7 @@
 #include <cstring>
 #include <iomanip>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -474,66 +475,11 @@ int NalLengthSize(const AVCodecParameters &par) {
   return 4;
 }
 
-/**
- * @brief Whether a NAL unit, by its header (first byte), has a picture that decoding can start
- * from: an IDR picture in H.264, an IRAP picture (IDR, CRA or BLA) in HEVC.
- */
-bool IsKeyframeNal(AVCodecID codec_id, uint8_t header) {
-  if (codec_id == AV_CODEC_ID_H264)
-    return (header & 0x1F) == 5;
-  int type = (header >> 1) & 0x3F;
-  return type >= 16 && type <= 21;
-}
-
-/**
- * @brief Whether a packet of an H.264 or HEVC stream has a NAL unit that decoding can start from
- * (IsKeyframeNal).
- *
- * @param length_size The size of the length before each NAL unit, or 0 for start codes (see
- *        NalLengthSize)
- * @param nal_type If there is one, set to the type of the first such NAL unit (in H.264 5, an IDR
- *        picture; in HEVC 16 to 21, an IRAP picture, 20 is IDR_N_LP)
- */
-bool HasKeyframeNal(const AVPacket &packet, AVCodecID codec_id, int length_size, int *nal_type) {
-  auto type_of = [&](uint8_t header) {
-    return codec_id == AV_CODEC_ID_H264 ? (header & 0x1F) : ((header >> 1) & 0x3F);
-  };
-  const uint8_t *end = packet.data + packet.size;
-  if (length_size == 0) {
-    // A start code does not occur inside a NAL unit (emulation prevention)
-    for (const uint8_t *p = packet.data; end - p > 3; p++) {
-      if (p[0] == 0 && p[1] == 0 && p[2] == 1) {
-        if (IsKeyframeNal(codec_id, p[3])) {
-          *nal_type = type_of(p[3]);
-          return true;
-        }
-        p += 2;
-      }
-    }
-    return false;
-  }
-  const uint8_t *nal = packet.data;
-  while (end - nal > length_size) {
-    uint32_t nal_size = 0;
-    for (int i = 0; i < length_size; i++)
-      nal_size = nal_size << 8 | nal[i];
-    nal += length_size;
-    if (nal_size > static_cast<size_t>(end - nal))
-      break;
-    if (nal_size > 0 && IsKeyframeNal(codec_id, nal[0])) {
-      *nal_type = type_of(nal[0]);
-      return true;
-    }
-    nal += nal_size;
-  }
-  return false;
-}
-
 namespace {
 
 /**
  * @brief Calls `fn(nal, size)` for each NAL unit of an H.264 or HEVC packet, until it returns
- * false.
+ * false. Empty NAL units are left out.
  *
  * @param length_size The size of the length before each NAL unit, or 0 for start codes (see
  *        NalLengthSize)
@@ -542,18 +488,25 @@ template <typename Fn>
 void ForEachNal(const AVPacket &packet, int length_size, Fn &&fn) {
   const uint8_t *end = packet.data + packet.size;
   if (length_size == 0) {
-    // A start code does not occur inside a NAL unit (emulation prevention)
+    // A start code does not occur inside a NAL unit (emulation prevention). A NAL unit ends with a
+    // nonzero byte: the zeros after it are trailing_zero_8bits, or the first byte of a 4-byte start
+    // code.
+    auto call = [&](const uint8_t *nal, const uint8_t *nal_end) {
+      while (nal_end > nal && nal_end[-1] == 0)
+        nal_end--;
+      return nal_end == nal || fn(nal, static_cast<int>(nal_end - nal));
+    };
     const uint8_t *nal = nullptr;
     for (const uint8_t *p = packet.data; end - p >= 3; p++) {
       if (p[0] == 0 && p[1] == 0 && p[2] == 1) {
-        if (nal && !fn(nal, static_cast<int>(p - nal)))
+        if (nal && !call(nal, p))
           return;
         nal = p + 3;
         p += 2;
       }
     }
-    if (nal && end > nal)
-      fn(nal, static_cast<int>(end - nal));
+    if (nal)
+      call(nal, end);
     return;
   }
   const uint8_t *nal = packet.data;
@@ -569,6 +522,30 @@ void ForEachNal(const AVPacket &packet, int length_size, Fn &&fn) {
     nal += nal_size;
   }
 }
+
+}  // namespace
+
+/**
+ * @brief Whether a packet of an H.264 or HEVC stream has a NAL unit that decoding can start from:
+ * an IDR picture in H.264, an IRAP picture (IDR, CRA or BLA) in HEVC.
+ *
+ * @param length_size The size of the length before each NAL unit, or 0 for start codes (see
+ *        NalLengthSize)
+ * @param nal_type If there is one, set to the type of the first such NAL unit
+ */
+bool HasKeyframeNal(const AVPacket &packet, AVCodecID codec_id, int length_size, int *nal_type) {
+  bool found = false;
+  ForEachNal(packet, length_size, [&](const uint8_t *nal, int size) {
+    int type = codec_id == AV_CODEC_ID_H264 ? H264NalTypeOf(nal[0]) : HevcNalTypeOf(nal[0]);
+    found = codec_id == AV_CODEC_ID_H264 ? type == kH264IdrSlice : IsHevcIrap(type);
+    if (found)
+      *nal_type = type;
+    return !found;
+  });
+  return found;
+}
+
+namespace {
 
 // Reads the payload of a NAL unit (its RBSP: without the emulation prevention bytes), most
 // significant bit first; zeros past the end
@@ -690,9 +667,9 @@ void SkipScalingList(RbspReader &r, int size) {
 void H264ParameterSets::Read(const uint8_t *nal, int size) {
   if (size < 2)
     return;
-  int type = nal[0] & 0x1F;
+  int type = H264NalTypeOf(nal[0]);
   RbspReader r(nal + 1, size - 1);
-  if (type == 7) {  // SPS
+  if (type == kH264Sps) {
     Sps sps;
     unsigned profile_idc = r.Bits(8);
     r.Bits(16);  // constraint flags, level_idc
@@ -742,7 +719,7 @@ void H264ParameterSets::Read(const uint8_t *nal, int size) {
     sps.poc_type = poc_type;
     sps.log2_max_poc_lsb = log2_max_poc_lsb;
     sps_[id] = sps;
-  } else if (type == 8) {  // PPS
+  } else if (type == kH264Pps) {
     unsigned id = r.Ue();
     unsigned sps_id = r.Ue();
     if (r.IsWithinBounds() && id < 256 && sps_id < 32)
@@ -781,8 +758,8 @@ PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int 
   PacketPicture picture;
   if (codec_id == AV_CODEC_ID_HEVC) {
     ForEachNal(packet, length_size, [&](const uint8_t *nal, int size) {
-      int type = (nal[0] >> 1) & 0x3F;
-      if (type < 32) {  // a slice (VCL NAL unit)
+      int type = HevcNalTypeOf(nal[0]);
+      if (type < kHevcVps) {  // a slice (VCL NAL unit)
         picture.nal_type = type;
         return false;
       }
@@ -793,18 +770,18 @@ PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int 
   assert(codec_id == AV_CODEC_ID_H264);
   bool all_intra = true;
   ForEachNal(packet, length_size, [&](const uint8_t *nal, int size) {
-    int type = nal[0] & 0x1F;
-    if (type == 6) {  // SEI
+    int type = H264NalTypeOf(nal[0]);
+    if (type == kH264Sei) {
       if (picture.recovery_frame_cnt < 0)
         picture.recovery_frame_cnt = RecoveryPointSei(nal + 1, size - 1);
-    } else if ((type == 7 || type == 8) && parameter_sets) {
+    } else if ((type == kH264Sps || type == kH264Pps) && parameter_sets) {
       parameter_sets->Read(nal, size);
-    } else if (type >= 1 && type <= 5) {  // a slice, or a partition of one
+    } else if (type >= kH264NonIdrSlice && type <= kH264IdrSlice) {  // a slice, or a partition
       bool first = picture.nal_type < 0;
       if (first)
         picture.nal_type = type;
       bool intra = false;
-      if (type == 1 || type == 5) {
+      if (type == kH264NonIdrSlice || type == kH264IdrSlice) {
         RbspReader r(nal + 1, size - 1);
         r.Ue();  // first_mb_in_slice
         unsigned slice_type = r.Ue() % 5;
@@ -816,20 +793,16 @@ PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int 
         if (sps) {
           if (sps->separate_colour_plane)
             r.Bits(2);  // colour_plane_id
-          int frame_num = r.Bits(sps->log2_max_frame_num);
-          bool field = !sps->frame_mbs_only && r.Bit();  // field_pic_flag
-          if (field)
-            r.Bit();  // bottom_field_flag
-          if (type == 5)
+          r.Bits(sps->log2_max_frame_num);  // frame_num
+          // field_pic_flag, bottom_field_flag: pic_order_cnt_lsb is that of the field
+          if (!sps->frame_mbs_only && r.Bit())
+            r.Bit();
+          if (type == kH264IdrSlice)
             r.Ue();  // idr_pic_id
           int poc_lsb = sps->poc_type == 0 ? r.Bits(sps->log2_max_poc_lsb) : -1;
-          if (r.IsWithinBounds()) {
-            picture.frame_num = frame_num;
-            picture.max_frame_num = 1 << sps->log2_max_frame_num;
-            if (poc_lsb >= 0) {
-              picture.poc_lsb = poc_lsb;
-              picture.max_poc_lsb = 1 << sps->log2_max_poc_lsb;
-            }
+          if (r.IsWithinBounds() && poc_lsb >= 0) {
+            picture.poc_lsb = poc_lsb;
+            picture.max_poc_lsb = 1 << sps->log2_max_poc_lsb;
           }
         }
       }
@@ -843,9 +816,43 @@ PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int 
 
 bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id, bool intra_start) {
   if (codec_id == AV_CODEC_ID_HEVC)
-    return picture.nal_type >= 16 && picture.nal_type <= 21;  // IRAP
-  return picture.nal_type == 5 || (picture.nal_type >= 0 && picture.recovery_frame_cnt == 0) ||
+    return IsHevcIrap(picture.nal_type);
+  return picture.nal_type == kH264IdrSlice ||
+         (picture.nal_type >= 0 && picture.recovery_frame_cnt == 0) ||
          (intra_start && picture.intra);
+}
+
+void LeadingPictureFilter::Start(const PacketPicture &picture, AVCodecID codec_id,
+                                 int64_t timestamp) {
+  Reset();
+  if (codec_id != AV_CODEC_ID_H264 || picture.nal_type == kH264IdrSlice)
+    return;  // no leading pictures that refer to the pictures before it
+  if (!poc_order_) {
+    start_timestamp_ = timestamp;
+  } else if (picture.poc_lsb >= 0) {
+    start_poc_lsb_ = picture.poc_lsb;
+    max_poc_lsb_ = picture.max_poc_lsb;
+  }
+}
+
+bool LeadingPictureFilter::Skip(const PacketPicture &picture, AVCodecID codec_id,
+                                int64_t timestamp) {
+  if (!Active())
+    return false;
+  if (DecodingStart(picture, codec_id)) {
+    // the pictures after it do not refer to the pictures before the start
+    Reset();
+    return false;
+  }
+  if (start_poc_lsb_ >= 0) {
+    if (picture.poc_lsb < 0 || picture.max_poc_lsb != max_poc_lsb_)
+      return false;
+    int diff = PocLsbDiff(picture.poc_lsb, start_poc_lsb_, max_poc_lsb_);
+    if (diff > 0)
+      Reset();  // the pictures after it are shown after the start
+    return diff < 0;
+  }
+  return timestamp != AV_NOPTS_VALUE && timestamp < start_timestamp_;
 }
 
 std::vector<uint8_t> ExtradataParameterSets(const AVCodecParameters &par) {
@@ -886,7 +893,7 @@ std::vector<uint8_t> ExtradataParameterSets(const AVCodecParameters &par) {
       int type = data[pos] & 0x3F;
       int count = data[pos + 1] << 8 | data[pos + 2];
       pos += 3;
-      if (!append(count, type >= 32 && type <= 34))  // VPS, SPS, PPS
+      if (!append(count, type >= kHevcVps && type <= kHevcPps))
         break;
     }
   }
@@ -898,17 +905,13 @@ std::vector<uint8_t> ParameterSets(const AVPacket &packet, AVCodecID codec_id, i
   ForEachNal(packet, length_size, [&](const uint8_t *nal, int size) {
     bool parameter_set;
     if (codec_id == AV_CODEC_ID_HEVC) {
-      int type = (nal[0] >> 1) & 0x3F;
-      parameter_set = type >= 32 && type <= 34;  // VPS, SPS, PPS
+      int type = HevcNalTypeOf(nal[0]);
+      parameter_set = type >= kHevcVps && type <= kHevcPps;
     } else {
-      int type = nal[0] & 0x1F;
-      parameter_set = type == 7 || type == 8;  // SPS, PPS
+      int type = H264NalTypeOf(nal[0]);
+      parameter_set = type == kH264Sps || type == kH264Pps;
     }
     if (parameter_set) {
-      // without trailing zero bytes (e.g. the first one of a 4-byte start code after it): a
-      // parameter set ends with its RBSP stop bit
-      while (size > 0 && nal[size - 1] == 0)
-        size--;
       static const uint8_t start_code[] = {0, 0, 0, 1};
       out.insert(out.end(), std::begin(start_code), std::end(start_code));
       out.insert(out.end(), nal, nal + size);
@@ -1117,6 +1120,132 @@ void RecordSeekLandings(AVFormatContext *ctx, int stream_id, AVPacket *packet_bu
   }
 }
 
+/**
+ * @brief H.264 and HEVC: which packets a decoder that starts at the beginning of the stream
+ * outputs, read in decoding order (see FramesDecoderBase::BuildIndex).
+ *
+ * The packets before the first picture that decoding can start from (see detail::DecodingStart)
+ * refer to pictures that are not in the stream (e.g. a capture that starts in the middle of a GOP),
+ * and so do that picture's leading pictures (shown before it, decoded after it) other than the
+ * RADL pictures of HEVC: the RASL pictures of HEVC, until the next IRAP picture, and in H.264 those
+ * that detail::LeadingPictureFilter tells. libavcodec does not output them, and NVDEC does not
+ * output the RASL pictures.
+ *
+ * The packets until a start (the lead-in) are held: if there is none, an H.264 stream starts at its
+ * first intra picture, and one without that is indexed whole, as decoding may still output its
+ * pictures (see Finish).
+ */
+class StreamStart {
+ public:
+  struct HeldPacket {
+    IndexEntry entry;
+    int64_t duration;
+    bool has_picture;
+    detail::PacketPicture picture;
+  };
+
+  enum class Packet {
+    kIndexed,  // a frame of the index
+    kLeftOut,  // decoded but not output (like a hidden packet)
+    kHeld,     // in the lead-in, until Finish
+  };
+
+  StreamStart(const AVCodecParameters &codecpar, int nal_length_size, bool poc_order)
+      : codec_id_(codecpar.codec_id), nal_length_size_(nal_length_size), leading_(poc_order) {
+    if (codec_id_ == AV_CODEC_ID_H264)
+      parameter_sets_.ReadExtradata(codecpar);
+  }
+
+  /** @brief What the next packet, in decoding order, is. */
+  Packet Next(const AVPacket &packet, const IndexEntry &entry) {
+    if (started_ && !skip_rasl_ && !leading_.Active())
+      return Packet::kIndexed;
+    auto picture = detail::ReadPacketPicture(
+        packet, codec_id_, nal_length_size_,
+        codec_id_ == AV_CODEC_ID_H264 ? &parameter_sets_ : nullptr);
+    if (!started_) {
+      if (!detail::DecodingStart(picture, codec_id_)) {
+        LOG_LINE << "Packet " << entry.decode_idx << " before the first picture that decoding "
+                 << "can start from" << std::endl;
+        HeldPacket held = {entry, packet.duration, packet.size > 0, picture};
+        held.entry.last_keyframe_id = -1;  // no keyframe before it: it is not one either
+        if (picture.intra && first_intra_ < 0)
+          first_intra_ = static_cast<int>(lead_in_.size());
+        lead_in_.push_back(held);
+        return Packet::kHeld;
+      }
+      started_ = true;
+      first_decode_idx_ = entry.decode_idx;
+      lead_in_.clear();
+      skip_rasl_ = codec_id_ == AV_CODEC_ID_HEVC && detail::HevcMayHaveRasl(picture.nal_type);
+      leading_.Start(picture, codec_id_, entry.pts);
+      return Packet::kIndexed;
+    }
+    if (leading_.Skip(picture, codec_id_, entry.pts)) {
+      LOG_LINE << "Leading picture " << entry.decode_idx << " of the first picture, skipping"
+               << std::endl;
+      return Packet::kLeftOut;
+    }
+    if (skip_rasl_) {
+      if (detail::IsHevcIrap(picture.nal_type)) {
+        skip_rasl_ = false;  // the next IRAP picture
+      } else if (detail::IsHevcRasl(picture.nal_type)) {
+        LOG_LINE << "RASL picture " << entry.decode_idx << " of the first IRAP picture, skipping"
+                 << std::endl;
+        return Packet::kLeftOut;
+      }
+    }
+    return Packet::kIndexed;
+  }
+
+  /**
+   * @brief At the end of the stream: without a start (an H.264 stream without IDR pictures and
+   * zero-count recovery points), the stream starts at its first intra picture, without its leading
+   * pictures, as at a recovery point. Without an intra picture, all the packets are indexed.
+   * Calls `index(held_packet)` for the held packets to index and `left_out()` for the others.
+   */
+  template <typename Index, typename LeftOut>
+  void Finish(Index &&index, LeftOut &&left_out) {
+    if (started_ || lead_in_.empty())
+      return;
+    size_t first = 0;
+    if (first_intra_ >= 0) {
+      first = first_intra_;
+      intra_start_ = true;
+      first_decode_idx_ = lead_in_[first].entry.decode_idx;
+      leading_.Start(lead_in_[first].picture, codec_id_, lead_in_[first].entry.pts);
+      for (size_t i = 0; i < first; i++)
+        left_out();
+    }
+    for (size_t i = first; i < lead_in_.size(); i++) {
+      const auto &p = lead_in_[i];
+      if (i > first && leading_.Skip(p.picture, codec_id_, p.entry.pts))
+        left_out();
+      else
+        index(p);
+    }
+    lead_in_.clear();
+  }
+
+  // Where decoding starts (see FrameIndex::first_decode_idx and FrameIndex::intra_start)
+  int first_decode_idx() const { return first_decode_idx_; }
+  bool intra_start() const { return intra_start_; }
+
+ private:
+  AVCodecID codec_id_;
+  int nal_length_size_;
+  detail::H264ParameterSets parameter_sets_;
+  bool started_ = false;
+  std::vector<HeldPacket> lead_in_;
+  int first_intra_ = -1;  // the first intra picture of the lead-in
+  int first_decode_idx_ = 0;
+  bool intra_start_ = false;
+  // HEVC: the RASL pictures of a CRA or BLA picture that decoding starts from, before the next IRAP
+  // picture, refer to the pictures before it
+  bool skip_rasl_ = false;
+  detail::LeadingPictureFilter leading_;
+};
+
 }  // namespace
 
 void FramesDecoderBase::BuildIndex() {
@@ -1156,56 +1285,13 @@ void FramesDecoderBase::BuildIndex() {
   if (read_vops)
     Mpeg4Vops(codecpar.extradata, codecpar.extradata_size, time_increment_bits);
   // H.264 and HEVC: only the frames that a decoder starting at the beginning of the stream outputs
-  // are indexed. The packets before the first picture that decoding can start from (see
-  // detail::DecodingStart) refer to pictures that are not in the stream (e.g. a capture that starts
-  // in the middle of a GOP), and so do that picture's leading pictures (shown before it, decoded
-  // after it) other than the RADL pictures of HEVC. libavcodec does not output them, and NVDEC
-  // does not output the RASL pictures. Like hidden packets, they keep their place in the decoding
-  // order (IndexEntry::decode_idx): the decoder skips the lead-in (FrameIndex::first_decode_idx)
-  // and decodes the leading pictures without showing them.
+  // are indexed (see StreamStart). Like hidden packets, the packets left out keep their place in
+  // the decoding order (IndexEntry::decode_idx): the decoder skips the lead-in
+  // (FrameIndex::first_decode_idx) and decodes the leading pictures without showing them.
   AVCodecID codec_id = codecpar.codec_id;
-  bool find_start = codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC;
-  bool started = !find_start;
-  // The packets until a picture that decoding can start from. If there is none, an H.264 stream
-  // starts at its first intra picture, and one without that is indexed whole, as decoding may still
-  // output its pictures (see detail::DecodingStart).
-  struct HeldPacket {
-    IndexEntry entry;
-    int64_t duration;
-    bool has_picture;
-    int poc_lsb, max_poc_lsb;  // see detail::PacketPicture
-  };
-  std::vector<HeldPacket> lead_in;
-  int first_intra = -1;  // the first intra picture of the lead-in
-  int64_t start_pts = AV_NOPTS_VALUE;
-  // HEVC: the RASL pictures of a CRA or BLA picture that decoding starts from, before the next IRAP
-  // picture, refer to the pictures before it
-  bool skip_rasl = false;
-  detail::H264ParameterSets h264_parameter_sets;
-  if (codec_id == AV_CODEC_ID_H264)
-    h264_parameter_sets.ReadExtradata(codecpar);
-  // H.264: the pictures after the start, if it is not an IDR picture (e.g. the I-picture of an
-  // open GOP with a recovery point SEI), and shown before it refer to the pictures before it. With
-  // timestamps, until the next picture that decoding can start from (after which they may wrap
-  // around); in decoding order (AVI), by pic_order_cnt_lsb, until the first picture after it in
-  // display order or the next picture that decoding can start from (whose pic_order_cnt_lsb is
-  // not comparable). A memory_management_control_operation 5 also resets the order, but it is
-  // not read: such a stream may lose some of these pictures.
-  bool skip_shown_before_start = false;
-  int start_poc_lsb = -1, max_poc_lsb = -1;
-  bool poc_order = index_.decode_order_timestamps;
-  // The frames are shown from this picture on (see skip_shown_before_start)
-  auto show_from = [&](int64_t pts, const detail::PacketPicture &picture) {
-    start_pts = pts;
-    if (picture.nal_type == 5)
-      return;
-    if (!poc_order) {
-      skip_shown_before_start = true;
-    } else if (picture.poc_lsb >= 0) {
-      start_poc_lsb = picture.poc_lsb;
-      max_poc_lsb = picture.max_poc_lsb;
-    }
-  };
+  std::optional<StreamStart> stream_start;
+  if (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC)
+    stream_start.emplace(codecpar, nal_length_size, index_.decode_order_timestamps);
 
   // Adds a frame to the index, and the end of its packet to the stream end (FrameIndex::end_pts)
   auto add_frame = [&](const IndexEntry &frame, int64_t duration) {
@@ -1215,7 +1301,7 @@ void FramesDecoderBase::BuildIndex() {
     ++num_frames_;
   };
   // Adds a held H.264 packet (the keyframes are found after the sort)
-  auto add_held = [&](const HeldPacket &p) {
+  auto add_held = [&](const StreamStart::HeldPacket &p) {
     if (p.entry.pts < 0) {
       has_hidden_packets = true;
       return;
@@ -1268,14 +1354,13 @@ void FramesDecoderBase::BuildIndex() {
       LOG_LINE << "Found potential keyframe at frame " << index_.size() << std::endl;
 
       // In H.264 and HEVC, verify that the packet has a picture that decoding can start from
-      auto codec_id = codecpar.codec_id;
       if (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC) {
         int nal_type = 0;
         entry.is_keyframe =
             detail::HasKeyframeNal(*packet, codec_id, nal_length_size, &nal_type);
         // No picture after an H.264 IDR picture or an HEVC IDR_N_LP picture is shown before it; the
         // other HEVC IRAP pictures may have leading pictures (RADL, RASL)
-        if (entry.is_keyframe && (codec_id == AV_CODEC_ID_H264 || nal_type == 20))
+        if (entry.is_keyframe && (codec_id == AV_CODEC_ID_H264 || nal_type == detail::kHevcIdrNLp))
           entry.leading_pictures = 0;
       } else if (read_vops) {
         // AVI key flags are not always on coded I-VOPs: e.g. a remux of a packed stream flags the
@@ -1300,66 +1385,14 @@ void FramesDecoderBase::BuildIndex() {
     // Regular frame, not a flush frame
     entry.is_flush_frame = false;
 
-    if (!started || skip_rasl || skip_shown_before_start || start_poc_lsb >= 0) {
-      auto picture = detail::ReadPacketPicture(
-          *packet, codec_id, nal_length_size,
-          codec_id == AV_CODEC_ID_H264 ? &h264_parameter_sets : nullptr);
-      HeldPacket held = {entry, packet->duration, packet->size > 0, picture.poc_lsb,
-                         picture.max_poc_lsb};
-      // The next IDR picture or recovery point: the pictures after it do not refer to the pictures
-      // before the start (and their timestamps may wrap around, and their pic_order_cnt_lsb
-      // starts over)
-      if (started && detail::DecodingStart(picture, codec_id)) {
-        skip_shown_before_start = false;
-        start_poc_lsb = -1;
-      }
-      if (!started) {
-        if (!detail::DecodingStart(picture, codec_id)) {
-          LOG_LINE << "Packet " << entry.decode_idx << " before the first picture that decoding "
-                   << "can start from" << std::endl;
-          held.entry.last_keyframe_id = -1;  // no keyframe before it: it is not one either
-          if (picture.intra && first_intra < 0)
-            first_intra = static_cast<int>(lead_in.size());
-          lead_in.push_back(held);
-          continue;
-        }
-        started = true;
-        index_.first_decode_idx = entry.decode_idx;
-        lead_in.clear();
-        if (entry.decode_idx > 0)
-          has_hidden_packets = true;  // the lead-in is not decoded, but a seek can land on it
-        int type = picture.nal_type;
-        skip_rasl = codec_id == AV_CODEC_ID_HEVC && (type <= 18 || type == 21);  // BLA or CRA
-        show_from(entry.pts, picture);
-      } else if (start_poc_lsb >= 0) {
-        // In display order, before the picture that the frames are shown from, or after it
-        if (picture.poc_lsb >= 0 && picture.max_poc_lsb == max_poc_lsb) {
-          int diff = detail::PocLsbDiff(picture.poc_lsb, start_poc_lsb, max_poc_lsb);
-          if (diff < 0) {
-            LOG_LINE << "Leading picture " << entry.decode_idx << " of the first picture, skipping"
-                     << std::endl;
-            has_hidden_packets = true;
-            continue;
-          }
-          if (diff > 0)
-            start_poc_lsb = -1;
-        }
-      } else if (!skip_rasl) {
-        // H.264, the pictures shown before the start: below
-      } else if (picture.nal_type >= 16 && picture.nal_type <= 21) {
-        skip_rasl = false;  // the next IRAP picture
-      } else if (picture.nal_type == 8 || picture.nal_type == 9) {
-        LOG_LINE << "RASL picture " << entry.decode_idx << " of the first IRAP picture, skipping"
-                 << std::endl;
+    if (stream_start) {
+      auto packet_kind = stream_start->Next(*packet, entry);
+      if (packet_kind == StreamStart::Packet::kHeld)
+        continue;
+      if (packet_kind == StreamStart::Packet::kLeftOut) {
         has_hidden_packets = true;
         continue;
       }
-    }
-    if (skip_shown_before_start && entry.pts < start_pts) {
-      LOG_LINE << "Leading picture " << entry.decode_idx << " of the first picture, skipping"
-               << std::endl;
-      has_hidden_packets = true;
-      continue;
     }
 
     if (entry.pts < 0) {
@@ -1401,42 +1434,12 @@ void FramesDecoderBase::BuildIndex() {
     }
   }
 
-  // No picture that decoding can start from (an H.264 stream without IDR pictures and recovery
-  // points): it starts at its first intra picture, without the pictures shown before it, as after
-  // a start at a recovery point. Without an intra picture, all the frames are indexed.
-  if (!started && !lead_in.empty()) {
-    size_t first = 0;
-    if (first_intra >= 0) {
-      first = first_intra;
-      index_.intra_start = true;
-      index_.first_decode_idx = lead_in[first].entry.decode_idx;
-      start_pts = lead_in[first].entry.pts;
-      if (first > 0)
-        has_hidden_packets = true;
-    }
-    // in decoding order (AVI): the pictures shown before it, by pic_order_cnt_lsb (see
-    // skip_shown_before_start)
-    const HeldPacket *by_poc = first_intra >= 0 && poc_order && lead_in[first].poc_lsb >= 0
-                                   ? &lead_in[first] : nullptr;
-    for (size_t i = first; i < lead_in.size(); i++) {
-      const auto &p = lead_in[i];
-      bool leading = false;
-      if (first_intra >= 0 && i > first) {
-        if (!poc_order) {
-          leading = p.entry.pts < start_pts;
-        } else if (by_poc && p.poc_lsb >= 0 && p.max_poc_lsb == by_poc->max_poc_lsb) {
-          int diff = detail::PocLsbDiff(p.poc_lsb, by_poc->poc_lsb, by_poc->max_poc_lsb);
-          leading = diff < 0;
-          if (diff > 0)
-            by_poc = nullptr;
-        }
-      }
-      if (leading) {
-        has_hidden_packets = true;
-        continue;
-      }
-      add_held(p);
-    }
+  if (stream_start) {
+    stream_start->Finish(add_held, [&]() { has_hidden_packets = true; });
+    index_.first_decode_idx = stream_start->first_decode_idx();
+    index_.intra_start = stream_start->intra_start();
+    if (index_.first_decode_idx > 0)
+      has_hidden_packets = true;  // the lead-in is not decoded, but a seek can land on it
   }
 
   LOG_LINE << "Index building complete. Total frames: " << index_.size() << std::endl;
