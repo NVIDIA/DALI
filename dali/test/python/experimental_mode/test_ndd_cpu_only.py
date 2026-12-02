@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import multiprocessing
+
 import nvidia.dali.experimental.dynamic as ndd
 import nvidia.dali.backend as _b
 import numpy as np
@@ -79,3 +81,24 @@ def test_thread_pool():
         raise SkipTest("This test doesn't work with GPU present")
     tp = ndd.ThreadPool(4)
     assert tp.device_id is None
+
+
+@attr("cpu_only")
+def test_thread_pool_in_fork():
+    if _b.GetCUDADeviceCount() > 0:
+        raise SkipTest("This test doesn't work with GPU present")
+
+    def add():
+        (ndd.tensor([1.0]) + 1).evaluate()
+
+    add()
+    process = multiprocessing.get_context("fork").Process(target=add)
+    process.start()
+
+    try:
+        process.join(timeout=60)
+        assert process.exitcode == 0
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join()
