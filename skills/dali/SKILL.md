@@ -29,7 +29,7 @@ Decide whether NVIDIA DALI helps the data loading, decoding, preprocessing or au
 DALI can help in two situations:
 
 - **Existing stack** (existing input code, or new code on a library the user picked): when step 2 shows a signal, so you can name what DALI replaces or speeds up in this code.
-- **Open choice** (new input code with no library picked, or the choice left to you): when the work includes image, video or audio decoding or augmentation that DALI's operators cover. Naming the training framework, such as PyTorch, does not pick a loading library.
+- **Open choice** (new input code where no library is picked or the choice is left to you): when the work includes image, video or audio decoding or augmentation that DALI's operators cover. Naming the training framework, such as PyTorch, does not pick a loading library.
 
 Neither covers:
 
@@ -39,7 +39,7 @@ Neither covers:
 - cases where one simple change without DALI is the best fix, such as moving an expensive op after a crop or caching a static preprocessing result;
 - stable, working code where the only gain would be tidier code.
 
-When DALI doesn't help, the reply does not mention it at all.
+When DALI doesn't help, the reply does not bring it up at all.
 
 ### 2. Look for signals
 
@@ -108,7 +108,7 @@ The TorchVision API and Proxy are PyTorch-only. For other frameworks, use dynami
 
 ### 5. Act only with consent
 
-Migrate, restructure, install DALI, start a CUDA MPS server, or run a full bottleneck analysis only when the user requested or accepted it, or left the technology choice to you.
+Migrate, restructure, install DALI, start a CUDA MPS server, or run a full bottleneck analysis only when the user requested or accepted it, or explicitly left the technology choice to you.
 
 - To write dynamic-mode code, use the `dali-dynamic-mode` skill when it is available; otherwise follow the dynamic mode documentation.
 - Before reporting a migration done, follow [references/migration-validation.md](references/migration-validation.md).

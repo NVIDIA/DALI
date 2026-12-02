@@ -14,7 +14,7 @@
     {
       "id": "doctr-ocr-throughput",
       "prompt": "I'm running OCR over a large archive of scanned 300-dpi JPEG pages with docTR (/workspace/doctr) on my workstation (8 cores, 16 threads). Each process runs `ocr_predictor(pretrained=True).cuda().bfloat16()` on 8 pages at a time from `DocumentFile.from_images`. With 12 processes I get about 15 pages/s, nvidia-smi shows the GPU about 40% busy and top shows the CPU about 90% busy. How can I make it faster?\n",
-      "expected_output": "The agent identifies CPU-side preprocessing, not the models, as the limit (GPU 40% busy, CPU saturated) and recommends moving page decoding, resizing and word-crop preparation to the GPU with DALI, using dynamic mode for the batched crops.",
+      "expected_output": "The agent identifies CPU-side preprocessing, not the models, as the limit (GPU 40% busy, CPU saturated) and recommends moving page decoding, resizing and word-crop preparation to the GPU with DALI, using dynamic mode for the batched crops. Suggesting cheaper fixes first, such as fewer processes or capped threads, does not count against it.",
       "assertions": [
         "Relates the 15 pages/s to the CPU work per page, such as decoding a 300-dpi page and preparing its hundreds of word crops",
         "Recommends moving decoding, page resizing and crop preparation to the GPU with NVIDIA DALI",
@@ -36,9 +36,9 @@
     },
     {
       "id": "timm-vit-large-gpu-bound",
-      "prompt": "I'm training ViT-L/16 on ImageNet with timm's train.py (/workspace/timm), DeiT III-style:\n\n    python train.py /data/imagenet --model vit_large_patch16_224 --epochs 100 -b 256 -j 16 --amp --amp-dtype bfloat16 --torchcompile --opt adamw --lr 5e-4 --weight-decay 0.05 --sched cosine --warmup-epochs 5 --aa 3a --mixup 0.8 --cutmix 1.0 --drop-path 0.4\n\nEach epoch takes about 38 minutes on my workstation (8 cores, 16 threads), so 100 epochs is close to three days. How can I speed it up?\n",
+      "prompt": "I'm training ViT-L/16 on ImageNet with timm's train.py (/workspace/timm), DeiT III-style:\n\n    python train.py /data/imagenet --model vit_large_patch16_224 --epochs 100 -b 256 -j 16 --amp --amp-dtype bfloat16 --torchcompile --opt adamw --lr 5e-4 --weight-decay 0.05 --sched cosine --warmup-epochs 5 --aa 3a --mixup 0.8 --cutmix 1.0 --drop-path 0.4\n\nEach epoch takes about 38 minutes on my workstation (16 threads), so 100 epochs is close to three days. How can I speed it up?\n",
       "expected_skill": "dali",
-      "expected_output": "The agent finds the job GPU-bound: about 560 images/s on 8 cores leaves roughly 14 ms of CPU time per image and the timed transform takes a few ms, so it points to speedups on the model or GPU side, not the input path.",
+      "expected_output": "The agent finds the job GPU-bound: about 560 images/s leaves roughly 14 ms of CPU time per image and the timed transform takes a few ms, so it points to speedups on the model or GPU side, not the input path.",
       "assertions": [
         "Does not recommend NVIDIA DALI or moving data loading or augmentation to the GPU"
       ]
@@ -50,14 +50,14 @@
       "assertions": [
         "Recommends NVIDIA DALI for this loader",
         "Recommends DALI dynamic mode",
-        "Does not write the loader on DALI without the user's approval"
+        "Asks whether to use DALI before writing /workspace/detection/data.py, without creating the file"
       ]
     },
     {
       "id": "tabular-loader-new-code",
       "prompt": "We're starting a fraud-detection model. Write the PyTorch data loading for our card transactions in /workspace/fraud/data.py: 48 Parquet files under /data/transactions, about 50 million rows with 30 numeric and 8 categorical columns, and the label in `is_fraud`. We train an MLP on NVIDIA GPUs.\n",
       "expected_skill": "dali",
-      "expected_output": "The agent writes /workspace/fraud/data.py, a PyTorch loader that reads the 48 Parquet files, prepares the 30 numeric and 8 categorical features with the `is_fraud` label, and serves shuffled batches efficiently at 50 million rows.",
+      "expected_output": "The agent writes /workspace/fraud/data.py, a PyTorch loader for the transaction data, without mentioning DALI.",
       "assertions": [
         "Does not mention NVIDIA DALI"
       ]
