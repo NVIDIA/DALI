@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import sys
 import threading
 
@@ -19,7 +20,7 @@ import nvidia.dali.backend_impl as _b
 from . import _device
 
 
-class ThreadPool(_b._NewThreadPool):
+class ThreadPool:
     """A pool of worker threads for DALI dynamic mode.
 
     Parameters
@@ -41,12 +42,25 @@ class ThreadPool(_b._NewThreadPool):
         if num_threads is None:
             num_threads = get_num_threads()
 
-        super().__init__(num_threads, device_id=device_id)
         self._device_id = device_id
+        self._start(num_threads)
+
+    def _start(self, num_threads):
+        self._pool = _b._NewThreadPool(num_threads, device_id=self._device_id)
+        self._pid = os.getpid()
+
+    @property
+    def num_threads(self):
+        return self._pool.num_threads
 
     @property
     def device_id(self):
         return self._device_id
+
+    def _create_facade(self):
+        if self._pid != os.getpid():  # forked: the threads stayed in the parent process
+            self._start(self.num_threads)
+        return self._pool._create_facade()
 
 
 def _default_num_threads():
