@@ -621,7 +621,9 @@ class RbspReader {
   unsigned cur_ = 0;
 };
 
-// Whether an H.264 SEI NAL unit (without its header) has a recovery point SEI message
+// Whether an H.264 SEI NAL unit (without its header) has a recovery point SEI message whose
+// recovery point is the picture itself (recovery_frame_cnt 0). With a later one (gradual decoding
+// refresh), the pictures up to it are not complete: decoding does not start there.
 bool HasRecoveryPointSei(const uint8_t *payload, int size) {
   constexpr unsigned kRecoveryPoint = 6;
   RbspReader r(payload, size);
@@ -636,8 +638,11 @@ bool HasRecoveryPointSei(const uint8_t *payload, int size) {
     message_size += byte;
     if (!r.IsWithinBounds())
       return false;
-    if (type == kRecoveryPoint)
-      return true;
+    if (type == kRecoveryPoint) {
+      RbspReader message = r;
+      unsigned recovery_frame_cnt = message.Ue();
+      return message.IsWithinBounds() && recovery_frame_cnt == 0;
+    }
     for (unsigned i = 0; i < message_size && r.IsWithinBounds(); i++)
       r.Byte();
     // rbsp_trailing_bits (or zeros past the end) next: no more messages
@@ -687,11 +692,36 @@ PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int 
   return picture;
 }
 
-bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id) {
+bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id, bool intra_start) {
   if (codec_id == AV_CODEC_ID_HEVC)
     return picture.nal_type >= 16 && picture.nal_type <= 21;  // IRAP
   return picture.nal_type == 5 || (picture.nal_type >= 0 && picture.recovery_point) ||
-         picture.intra;
+         (intra_start && picture.intra);
+}
+
+std::vector<uint8_t> ParameterSets(const AVPacket &packet, AVCodecID codec_id, int length_size) {
+  std::vector<uint8_t> out;
+  ForEachNal(packet, length_size, [&](const uint8_t *nal, int size) {
+    bool parameter_set;
+    if (codec_id == AV_CODEC_ID_HEVC) {
+      int type = (nal[0] >> 1) & 0x3F;
+      parameter_set = type >= 32 && type <= 34;  // VPS, SPS, PPS
+    } else {
+      int type = nal[0] & 0x1F;
+      parameter_set = type == 7 || type == 8;  // SPS, PPS
+    }
+    if (parameter_set) {
+      // without trailing zero bytes (e.g. the first one of a 4-byte start code after it): a
+      // parameter set ends with its RBSP stop bit
+      while (size > 0 && nal[size - 1] == 0)
+        size--;
+      static const uint8_t start_code[] = {0, 0, 0, 1};
+      out.insert(out.end(), std::begin(start_code), std::end(start_code));
+      out.insert(out.end(), nal, nal + size);
+    }
+    return true;
+  });
+  return out;
 }
 
 /**
@@ -908,6 +938,7 @@ void FramesDecoderBase::BuildIndex() {
   index_.decode_order_timestamps = HasDecodeOrderTimestamps();
   index_.may_have_frames_without_pictures = false;
   index_.first_decode_idx = 0;
+  index_.intra_start = false;
 
   // Track the position of the last keyframe seen
   int last_keyframe = -1;
@@ -941,9 +972,16 @@ void FramesDecoderBase::BuildIndex() {
   AVCodecID codec_id = codecpar.codec_id;
   bool find_start = codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC;
   bool started = !find_start;
-  // Until a picture that decoding can start from: the frames to index if there is none, as before
-  std::vector<std::pair<IndexEntry, int64_t>> lead_in;  // with the duration of its packet
-  bool lead_in_without_picture = false;  // an empty packet in the lead-in
+  // The packets until a picture that decoding can start from. If there is none, an H.264 stream
+  // starts at its first intra picture, and one without that is indexed whole, as decoding may still
+  // output its pictures (see detail::DecodingStart).
+  struct LeadInPacket {
+    IndexEntry entry;
+    int64_t duration;
+    bool has_picture;
+  };
+  std::vector<LeadInPacket> lead_in;
+  int first_intra = -1;  // the first intra picture of the lead-in
   int64_t start_pts = AV_NOPTS_VALUE;
   // HEVC: the RASL pictures of a CRA or BLA picture that decoding starts from, before the next IRAP
   // picture, refer to the pictures before it
@@ -1042,13 +1080,10 @@ void FramesDecoderBase::BuildIndex() {
         if (!detail::DecodingStart(picture, codec_id)) {
           LOG_LINE << "Packet " << entry.decode_idx << " before the first picture that decoding "
                    << "can start from" << std::endl;
-          if (entry.pts >= 0) {
-            entry.last_keyframe_id = -1;  // no keyframe before it: it is not one either
-            lead_in.emplace_back(entry, packet->duration);
-            lead_in_without_picture = lead_in_without_picture || packet->size <= 0;
-          } else {
-            has_hidden_packets = true;
-          }
+          entry.last_keyframe_id = -1;  // no keyframe before it: it is not one either
+          if (picture.intra && first_intra < 0)
+            first_intra = static_cast<int>(lead_in.size());
+          lead_in.push_back({entry, packet->duration, packet->size > 0});
           continue;
         }
         started = true;
@@ -1116,12 +1151,32 @@ void FramesDecoderBase::BuildIndex() {
     }
   }
 
-  // No picture that decoding can start from: all the frames are indexed, as decoding may still
-  // output them (e.g. an H.264 stream without IDR or intra pictures)
-  for (auto &[frame, duration] : lead_in)
-    add_frame(frame, duration);
-  if (!lead_in.empty() && lead_in_without_picture)
-    index_.may_have_frames_without_pictures = true;
+  // No picture that decoding can start from (an H.264 stream without IDR pictures and recovery
+  // points): it starts at its first intra picture, without the pictures shown before it, as after
+  // a start at a recovery point. Without an intra picture, all the frames are indexed.
+  if (!started && !lead_in.empty()) {
+    size_t first = 0;
+    if (first_intra >= 0) {
+      first = first_intra;
+      index_.intra_start = true;
+      index_.first_decode_idx = lead_in[first].entry.decode_idx;
+      start_pts = lead_in[first].entry.pts;
+      if (first > 0)
+        has_hidden_packets = true;
+    }
+    for (size_t i = first; i < lead_in.size(); i++) {
+      const auto &p = lead_in[i];
+      bool leading = first_intra >= 0 && i > first && !index_.decode_order_timestamps &&
+                     p.entry.pts < start_pts;
+      if (leading || p.entry.pts < 0) {
+        has_hidden_packets = true;
+        continue;
+      }
+      add_frame(p.entry, p.duration);
+      if (!p.has_picture)
+        index_.may_have_frames_without_pictures = true;
+    }
+  }
 
   LOG_LINE << "Index building complete. Total frames: " << index_.size() << std::endl;
 
@@ -1351,7 +1406,9 @@ FramesDecoderBase::DecodePosition FramesDecoderBase::PositionAt(const FrameIndex
   if (next_frame < 0 || next_frame >= static_cast<int>(index.size()))
     return {-1, -1};
   if (next_frame == 0)
-    return {0, index.first_decode_idx - 1};  // the lead-in is skipped
+    // the lead-in is skipped (by the GPU decoder; the CPU one, which would decode it, does not
+    // accept H.264 or HEVC, the only codecs with a lead-in)
+    return {0, index.first_decode_idx - 1};
   // It decoded the pictures of all the frames read. These are decoded after the keyframe of the
   // last frame read, or after the keyframe before it: the leading pictures of an open GOP are
   // shown before its keyframe, but decoded after it.

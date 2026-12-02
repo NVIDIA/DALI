@@ -571,6 +571,9 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   // The frame read (next_frame_idx_) gets no picture from the decoder
   [[noreturn]] void ThrowNoPicture();
 
+  // Sends the parameter sets of a packet that is not decoded (packet_, see SendFrameToParser)
+  void SendParameterSets();
+
   bool ReadNextFrameWithoutIndex(uint8_t *data);
 
   bool SendFrameToParser();

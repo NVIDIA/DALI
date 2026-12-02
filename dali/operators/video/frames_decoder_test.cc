@@ -342,19 +342,21 @@ std::vector<int64_t> SeekLandings(const std::string &path, const std::vector<int
   return landings;
 }
 
-// Checks the decoding order in the index of a file without hidden packets, where a seek to a
-// keyframe lands on the keyframe itself (BuildIndex records this without asking the demuxer, so
-// it is asked here)
+// Checks the decoding order in the index of a file without hidden packets other than a lead-in
+// (FrameIndex::first_decode_idx), where a seek to a keyframe lands on the keyframe itself (the
+// demuxer is asked here, BuildIndex asks it only with hidden packets)
 void CheckDecodeOrder(const FrameIndex &index, const std::string &path) {
   int n = static_cast<int>(index.size());
+  int first = index.first_decode_idx;
   std::vector<int> decode_idx;
   for (int i = 0; i < n; i++)
     decode_idx.push_back(index[i].decode_idx);
   std::sort(decode_idx.begin(), decode_idx.end());
   for (int i = 0; i < n; i++)
-    ASSERT_EQ(decode_idx[i], i) << "not a permutation of the decoding positions [0, " << n << ")";
-  int first_packet = 0;  // the frame of the packet at decoding position 0
-  while (index[first_packet].decode_idx != 0)
+    ASSERT_EQ(decode_idx[i], first + i)
+        << "not a permutation of the decoding positions [" << first << ", " << first + n << ")";
+  int first_packet = 0;  // the frame of the first packet after the lead-in
+  while (index[first_packet].decode_idx != first)
     first_packet++;
   auto targets = SeekTargets(index);
   for (int i = 0; i < n; i++) {
@@ -362,7 +364,11 @@ void CheckDecodeOrder(const FrameIndex &index, const std::string &path) {
       EXPECT_TRUE(targets.count(i)) << "keyframe " << i;
     }
     if (targets.count(i)) {
-      // a target that is not a keyframe (frame 0 before the first one): the start of the stream
+      // a target that is not a keyframe (frame 0 before the first one): the start of the stream,
+      // which this check does not cover with a lead-in (the landing is not in the index)
+      if (!index[i].is_keyframe) {
+        ASSERT_EQ(first, 0) << path << ": a seek to frame " << i << " lands in the lead-in";
+      }
       int landing = index[i].is_keyframe ? index[i].decode_idx : 0;
       EXPECT_EQ(index[i].seek_decode_idx, landing) << "seek to frame " << i;
     } else {
@@ -1580,6 +1586,8 @@ TEST_F(FramesDecoderGpuTest, MpegTsIndexFromTheMiddleOfAGop) {
   std::sort(decode_idx.begin(), decode_idx.end());
   for (size_t i = 0; i < decode_idx.size(); i++)
     EXPECT_EQ(decode_idx[i], static_cast<int>(i) + 2);
+  // the seeks land where the index has it
+  CheckDecodeOrder(index, path);
 }
 
 // The frames of a file that starts in the middle of a GOP are the frames of the clip, read in a row
@@ -2958,11 +2966,13 @@ TEST(NalFramingTest, ReportsTheTypeOfTheKeyframeNal) {
 namespace {
 
 // Whether decoding that starts at the beginning of the stream can start at the packet
-bool DecodingStartsAt(AVCodecID codec, const std::vector<uint8_t> &data, int length_size) {
+bool DecodingStartsAt(AVCodecID codec, const std::vector<uint8_t> &data, int length_size,
+                      bool intra_start = false) {
   AVPacket packet = {};
   packet.data = const_cast<uint8_t *>(data.data());  // only read
   packet.size = static_cast<int>(data.size());
-  return detail::DecodingStart(detail::ReadPacketPicture(packet, codec, length_size), codec);
+  return detail::DecodingStart(detail::ReadPacketPicture(packet, codec, length_size), codec,
+                               intra_start);
 }
 
 }  // namespace
@@ -2971,19 +2981,20 @@ bool DecodingStartsAt(AVCodecID codec, const std::vector<uint8_t> &data, int len
 // can start from
 TEST(NalFramingTest, DecodingStart) {
   // H.264 slices: the slice header starts with first_mb_in_slice (0: "1") and slice_type (ue(v))
+  // `start`: in any stream; `intra_start`: in a stream without IDR pictures and recovery points
   struct Slice {
     std::vector<uint8_t> nal;
-    bool start;
+    bool start, intra_start;
     const char *what;
   };
   std::vector<Slice> slices = {
-      {{0x65, 0xB8}, true, "an IDR picture"},
-      {{0x41, 0x88}, true, "an I slice (slice_type 7)"},
-      {{0x41, 0xB0}, true, "an I slice (slice_type 2)"},
-      {{0x41, 0x94}, true, "an SI slice (slice_type 4)"},
-      {{0x41, 0xC0}, false, "a P slice (slice_type 0)"},
-      {{0x41, 0x98}, false, "a P slice (slice_type 5)"},
-      {{0x01, 0xA0}, false, "a B slice (slice_type 1)"},
+      {{0x65, 0xB8}, true, true, "an IDR picture"},
+      {{0x41, 0x88}, false, true, "an I slice (slice_type 7)"},
+      {{0x41, 0xB0}, false, true, "an I slice (slice_type 2)"},
+      {{0x41, 0x94}, false, true, "an SI slice (slice_type 4)"},
+      {{0x41, 0xC0}, false, false, "a P slice (slice_type 0)"},
+      {{0x41, 0x98}, false, false, "a P slice (slice_type 5)"},
+      {{0x01, 0xA0}, false, false, "a B slice (slice_type 1)"},
   };
   for (int length_size : {0, 4}) {
     auto append = [&](std::vector<uint8_t> &packet, const std::vector<uint8_t> &nal, int size) {
@@ -2998,12 +3009,15 @@ TEST(NalFramingTest, DecodingStart) {
       append(packet, slice.nal, 50);
       EXPECT_EQ(DecodingStartsAt(AV_CODEC_ID_H264, packet, length_size), slice.start)
           << slice.what << ", length size " << length_size;
+      EXPECT_EQ(DecodingStartsAt(AV_CODEC_ID_H264, packet, length_size, true), slice.intra_start)
+          << slice.what << " without IDR pictures and recovery points, length size "
+          << length_size;
     }
     // an intra picture has I slices only
     std::vector<uint8_t> mixed;
     append(mixed, {0x41, 0x88}, 50);
     append(mixed, {0x41, 0xC0}, 50);
-    EXPECT_FALSE(DecodingStartsAt(AV_CODEC_ID_H264, mixed, length_size)) << "I and P slices";
+    EXPECT_FALSE(DecodingStartsAt(AV_CODEC_ID_H264, mixed, length_size, true)) << "I and P slices";
 
     // a recovery point SEI message (payloadType 6) makes a picture a start (e.g. the I-pictures of
     // open GOPs), after other messages: a payload of 3 bytes (00 00 01 with an emulation prevention
@@ -3013,6 +3027,14 @@ TEST(NalFramingTest, DecodingStart) {
     append(recovery, sei, static_cast<int>(sei.size()));
     append(recovery, {0x01, 0xA0}, 50);  // a B slice
     EXPECT_TRUE(DecodingStartsAt(AV_CODEC_ID_H264, recovery, length_size)) << "recovery point";
+    // ...with recovery_frame_cnt 0 (the first ue(v) of the payload): with 1 (ue(v) "010"), the
+    // pictures are right only from a later picture on (gradual decoding refresh)
+    std::vector<uint8_t> later_sei = {0x06, 0x06, 0x01, 0x50, 0x80};
+    std::vector<uint8_t> later_recovery;
+    append(later_recovery, later_sei, static_cast<int>(later_sei.size()));
+    append(later_recovery, {0x41, 0x88}, 50);  // an I slice
+    EXPECT_FALSE(DecodingStartsAt(AV_CODEC_ID_H264, later_recovery, length_size))
+        << "recovery point 1 frame later";
     // ...not other messages
     std::vector<uint8_t> other_sei = {0x06, 0x05, 0x03, 0x00, 0x00, 0x03, 0x06, 0x80};
     std::vector<uint8_t> no_recovery;
@@ -3034,6 +3056,49 @@ TEST(NalFramingTest, DecodingStart) {
           << "HEVC NAL unit type " << type << ", length size " << length_size;
     }
   }
+}
+
+// What the GPU decoder sends of the packets that it does not decode: their parameter sets
+TEST(NalFramingTest, ParameterSets) {
+  auto parameter_sets = [](AVCodecID codec, const std::vector<uint8_t> &data, int length_size) {
+    AVPacket packet = {};
+    packet.data = const_cast<uint8_t *>(data.data());  // only read
+    packet.size = static_cast<int>(data.size());
+    return detail::ParameterSets(packet, codec, length_size);
+  };
+  struct Case {
+    AVCodecID codec;
+    std::vector<std::vector<uint8_t>> nals;  // header bytes (the rest is filler)
+    std::vector<bool> parameter_set;
+  };
+  std::vector<Case> cases = {
+      // AUD, SPS, PPS, SEI, P slice
+      {AV_CODEC_ID_H264,
+       {{0x09, 0xF0}, {0x67, 0x64}, {0x68, 0xEB}, {0x06, 0x05}, {0x41, 0xC0}},
+       {false, true, true, false, false}},
+      // AUD, VPS, SPS, PPS, TRAIL_R slice
+      {AV_CODEC_ID_HEVC,
+       {{0x46, 0x01}, {0x40, 0x01}, {0x42, 0x01}, {0x44, 0x01}, {0x02, 0x01}},
+       {false, true, true, true, false}},
+  };
+  for (auto &c : cases) {
+    for (int length_size : {0, 4}) {
+      std::vector<uint8_t> packet, expected;
+      for (size_t i = 0; i < c.nals.size(); i++) {
+        if (length_size == 0)
+          AppendAnnexBNal(packet, c.nals[i], 20);
+        else
+          AppendLengthPrefixedNal(packet, length_size, c.nals[i], 20);
+        if (c.parameter_set[i])
+          AppendAnnexBNal(expected, c.nals[i], 20);
+      }
+      EXPECT_EQ(parameter_sets(c.codec, packet, length_size), expected)
+          << "codec " << c.codec << ", length size " << length_size;
+    }
+  }
+  std::vector<uint8_t> slice;
+  AppendLengthPrefixedNal(slice, 4, {0x41, 0xC0}, 20);
+  EXPECT_TRUE(parameter_sets(AV_CODEC_ID_H264, slice, 4).empty());
 }
 
 }  // namespace dali

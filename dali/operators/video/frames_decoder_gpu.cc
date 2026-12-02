@@ -1210,6 +1210,18 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   return true;
 }
 
+void FramesDecoderGpu::SendParameterSets() {
+  auto parameter_sets = detail::ParameterSets(*packet_, codec_params_->codec_id, nal_length_size_);
+  if (parameter_sets.empty())
+    return;
+  // In Annex B already, and without a picture: no label, and no decode callback
+  CUVIDSOURCEDATAPACKET *packet = &nvdecode_state_->packet;
+  memset(packet, 0, sizeof(CUVIDSOURCEDATAPACKET));
+  packet->payload = parameter_sets.data();
+  packet->payload_size = parameter_sets.size();
+  ParseVideoData(packet);
+}
+
 void FramesDecoderGpu::ThrowNoPicture() {
   bool in_index = next_frame_idx_ >= 0 && next_frame_idx_ < NumFrames();
   throw std::runtime_error(make_string(
@@ -1246,16 +1258,18 @@ bool FramesDecoderGpu::SendFrameToParser() {
   // picture but shown before it. The lead-in is skipped when decoding starts in it: at the start of
   // the stream, or after a seek that lands there (e.g. for frame 0). The RASL pictures of an HEVC
   // CRA picture that decoding starts from are sent: the parser decodes them, without displaying
-  // them, as after a seek to a CRA picture.
+  // them, as after a seek to a CRA picture. The parameter sets of a skipped packet are sent: the
+  // pictures after it may need them.
   auto codec_id = codec_params_->codec_id;
   if (awaiting_start_) {
     if (HasIndex() && (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC)) {
       if (nal_length_size_ < 0)
         nal_length_size_ = detail::NalLengthSize(*codec_params_);
       auto picture = detail::ReadPacketPicture(*packet_, codec_id, nal_length_size_);
-      bool start = detail::DecodingStart(picture, codec_id);
+      bool start = detail::DecodingStart(picture, codec_id, index_.intra_start);
       if (!start && skip_lead_in_ && index_.first_decode_idx > 0) {
         LOG_LINE << "Skipping packet " << packet_->pts << " of the lead-in" << std::endl;
+        SendParameterSets();
         return false;
       }
       if (start && codec_id == AV_CODEC_ID_H264 && picture.nal_type != 5 && !labels_from_parser_)
@@ -1266,6 +1280,7 @@ bool FramesDecoderGpu::SendFrameToParser() {
              packet_->pts < skip_shown_before_) {
     LOG_LINE << "Skipping packet " << packet_->pts << ", a leading picture of the start"
              << std::endl;
+    SendParameterSets();
     return false;
   }
 

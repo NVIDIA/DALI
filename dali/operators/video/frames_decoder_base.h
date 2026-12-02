@@ -95,6 +95,11 @@ struct FrameIndex {
    * detail::DecodingStart), which is at this position.
    */
   int first_decode_idx = 0;
+  /**
+   * @brief An H.264 stream without IDR pictures and recovery points: decoding starts at its first
+   * intra picture (see detail::DecodingStart), if it has one.
+   */
+  bool intra_start = false;
 
   size_t size() const {
     return index.size();
@@ -293,7 +298,9 @@ DLL_PUBLIC bool HasKeyframeNal(const AVPacket &packet, AVCodecID codec_id, int l
 struct PacketPicture {
   int nal_type = -1;           // the type of the first slice (VCL NAL unit); -1 if none
   bool intra = false;          // H.264: all its slices are I or SI slices
-  bool recovery_point = false;  // H.264: it has a recovery point SEI message
+  // H.264: it has a recovery point SEI message with recovery_frame_cnt 0: the picture itself is
+  // the recovery point (as the I-pictures of open GOPs have)
+  bool recovery_point = false;
 };
 
 /**
@@ -309,11 +316,25 @@ DLL_PUBLIC PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID cod
  * @brief Whether a decoder that starts at the beginning of an H.264 or HEVC stream outputs the
  * picture, if it is the first one of the stream to be so: decoding starts at it.
  *
- * In HEVC, an IRAP picture (IDR, CRA or BLA). In H.264, an IDR picture, a picture with a recovery
- * point SEI message (as the I-pictures of open GOPs have) or an intra picture: the pictures
- * before it in decoding order refer to pictures that are not in the stream.
+ * In HEVC, an IRAP picture (IDR, CRA or BLA). In H.264, an IDR picture or a picture that is its
+ * own recovery point (PacketPicture::recovery_point), as libavcodec has it. Only in an H.264
+ * stream that has neither (`intra_start`, see FrameIndex::intra_start), an intra picture: a
+ * non-IDR intra picture does not empty the decoded picture buffer, and the pictures after it may
+ * refer to pictures before it, so libavcodec starts there only by a heuristic (and not at all
+ * with more than one reference picture), but then the stream has no better start.
  */
-DLL_PUBLIC bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id);
+DLL_PUBLIC bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id,
+                              bool intra_start = false);
+
+/**
+ * @brief The parameter set NAL units of an H.264 (SPS, PPS) or HEVC (VPS, SPS, PPS) packet, each
+ * after a start code (Annex B): what a decoder needs of a packet that it does not decode.
+ *
+ * @param length_size The size of the length before each NAL unit, or 0 for start codes
+ *        (see NalLengthSize)
+ */
+DLL_PUBLIC std::vector<uint8_t> ParameterSets(const AVPacket &packet, AVCodecID codec_id,
+                                              int length_size);
 
 /**
  * @brief Whether av_seek_frame takes a presentation timestamp (pts) for this demuxer, rather than a

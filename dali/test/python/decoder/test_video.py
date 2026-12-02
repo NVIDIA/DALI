@@ -2160,20 +2160,35 @@ def test_non_idr_keyframes_warm_seeks(codec, sequence_length=4):
 class DecodableStart(Enum):
     # an H.264 capture that starts in the middle of a GOP: two pictures before an IDR picture
     H264_MID_GOP = "h264_mid_gop"
+    # the same in AVI, where the timestamps are in decoding order
+    H264_MID_GOP_AVI = "h264_mid_gop_avi"
     # H.264 that starts at an I-picture with a recovery point SEI (an open GOP), followed by
     # B-pictures that are shown before it and refer to the previous GOP
     H264_OPEN_GOP = "h264_open_gop"
+    # H264_OPEN_GOP without SEI: no IDR picture and no recovery point, so that decoding starts at
+    # the first intra picture (FFmpeg outputs no frames: the reference frames are those of
+    # H264_OPEN_GOP)
+    H264_NO_RECOVERY_POINT = "h264_no_recovery_point"
+    # the same from the packet after the IDR picture of the GOP before: P- and B-pictures before the
+    # intra picture (a lead-in), and no keyframes, so that each seek is to frame 0
+    H264_INTRA_AFTER_LEAD_IN = "h264_intra_after_lead_in"
+    # the same with SEI but for the first intra picture: decoding starts at the next one, which has
+    # a recovery point, as FFmpeg's does, and not at the intra picture before it
+    H264_INTRA_BEFORE_RECOVERY_POINT = "h264_intra_before_recovery_point"
     # HEVC that starts at a CRA picture with RASL pictures (e.g. an HLS segment of an open-GOP
     # stream)
     HEVC_CRA = "hevc_cra"
 
 
-def avcc_to_annex_b(data, length_size=4):
-    """The NAL units of an H.264 packet of an MP4 file, after start codes"""
+def avcc_to_annex_b(data, length_size=4, strip_sei=False):
+    """The NAL units of an H.264 packet of an MP4 file, after start codes, without the SEI ones
+    (6) if strip_sei"""
     out, pos = b"", 0
     while pos + length_size <= len(data):
         size = int.from_bytes(data[pos : pos + length_size], "big")
-        out += b"\0\0\0\1" + data[pos + length_size : pos + length_size + size]
+        nal = data[pos + length_size : pos + length_size + size]
+        if not (strip_sei and nal[0] & 0x1F == 6):
+            out += b"\0\0\0\1" + nal
         pos += length_size + size
     return out
 
@@ -2191,12 +2206,16 @@ def avcc_parameter_sets(extradata):
     return out
 
 
-def remux_from_packet(src_path, first_packet, dst_path):
-    """Copies the packets of src_path from first_packet on (in decoding order) to MPEG-TS, without
-    re-encoding, with the timestamps moved so that the first dts is 0 (as
+def remux_from_packet(
+    src_path, first_packet, dst_path, end_packet=None, strip_sei=False, repeat_parameter_sets=False
+):
+    """Copies the packets of src_path from first_packet to end_packet (in decoding order) to
+    MPEG-TS, without re-encoding, with the timestamps moved so that the first dts is 0 (as
     DALI_extra/db/video/mpegts/generate.py does). The MPEG-TS muxer adds the parameter sets only
     before IDR (H.264) and IRAP (HEVC) pictures: H.264 is converted to Annex B here, with the SPS
-    and PPS before the first packet."""
+    and PPS before the first packet (and before each keyframe if repeat_parameter_sets, as encoders
+    that repeat them at the random access points do), and without SEI if strip_sei (True, or the
+    packets that it lists, counted from first_packet)."""
     with av.open(src_path) as src:
         stream = src.streams.video[0]
         time_base = stream.time_base
@@ -2204,10 +2223,17 @@ def remux_from_packet(src_path, first_packet, dst_path):
         extradata = bytes(stream.codec_context.extradata)
         packets = [
             (bytes(p), p.pts, p.dts, p.is_keyframe, p.duration) for p in src.demux(stream) if p.size
-        ][first_packet:]
+        ][first_packet:end_packet]
     if h264:
-        packets = [(avcc_to_annex_b(p[0]),) + p[1:] for p in packets]
-        packets[0] = (avcc_parameter_sets(extradata) + packets[0][0],) + packets[0][1:]
+        parameter_sets = avcc_parameter_sets(extradata)
+        packets = [
+            (
+                (parameter_sets if i == 0 or (repeat_parameter_sets and p[3]) else b"")
+                + avcc_to_annex_b(p[0], strip_sei=strip_sei is True or i in (strip_sei or ())),
+            )
+            + p[1:]
+            for i, p in enumerate(packets)
+        ]
     offset = -min(p[2] for p in packets)
     with av.open(src_path) as src, av.open(dst_path, "w", format="mpegts") as out:
         out_stream = out.add_stream_from_template(src.streams.video[0])
@@ -2233,24 +2259,58 @@ def first_open_gop_keyframe(codec):
     return first, types[first + 1 : after]
 
 
+def remux_to_avi(src_path, dst_path):
+    """Copies the packets of src_path to AVI, without re-encoding"""
+    with av.open(src_path) as src, av.open(dst_path, "w", format="avi") as out:
+        stream = src.streams.video[0]
+        out_stream = out.add_stream_from_template(stream)
+        for packet in src.demux(stream):
+            if packet.size:
+                packet.stream = out_stream
+                out.mux(packet)
+
+
 @contextlib.contextmanager
 def decodable_start_file(case):
     """The path of the file of the case, written to a temporary file if it is generated"""
+    mid_gop = os.path.join(get_dali_extra_path(), "db", "video", "mpegts", "test_1_mid_gop.ts")
     if case == DecodableStart.H264_MID_GOP:
-        yield os.path.join(get_dali_extra_path(), "db", "video", "mpegts", "test_1_mid_gop.ts")
+        yield mid_gop
         return
-    codec = Codec.H264 if case == DecodableStart.H264_OPEN_GOP else Codec.HEVC
-    first, following = first_open_gop_keyframe(codec)
-    if codec == Codec.HEVC:
-        # RASL pictures (8, 9) right after the CRA picture
-        assert following[0][0] in (8, 9), following
-    else:
-        # B-pictures that refer to the previous GOP (checked by the frames PyAV skips)
-        assert following[0][0] == 1, following
-    handle, path = tempfile.mkstemp(suffix=".ts")
+    handle, path = tempfile.mkstemp(
+        suffix=".avi" if case == DecodableStart.H264_MID_GOP_AVI else ".ts"
+    )
     os.close(handle)
     try:
-        remux_from_packet(non_idr_videos[codec], first, path)
+        if case == DecodableStart.H264_MID_GOP_AVI:
+            remux_to_avi(mid_gop, path)
+        else:
+            codec = Codec.HEVC if case == DecodableStart.HEVC_CRA else Codec.H264
+            first, following = first_open_gop_keyframe(codec)
+            if codec == Codec.HEVC:
+                # RASL pictures (8, 9) right after the CRA picture
+                assert following[0][0] in (8, 9), following
+            else:
+                # B-pictures that refer to the previous GOP (checked by the frames PyAV skips)
+                assert following[0][0] == 1, following
+            strip_sei = case in decodable_start_no_recovery_point
+            # A seek that lands after the first packet needs parameter sets there: the GPU decoder
+            # does not keep those of the packets before the seek
+            repeat = case in (
+                DecodableStart.H264_INTRA_AFTER_LEAD_IN,
+                DecodableStart.H264_INTRA_BEFORE_RECOVERY_POINT,
+            )
+            if case == DecodableStart.H264_INTRA_BEFORE_RECOVERY_POINT:
+                strip_sei = [first - 1]  # the intra picture, from the packet after the IDR one
+            if repeat:
+                first = 1  # after the IDR picture
+            remux_from_packet(
+                non_idr_videos[codec],
+                first,
+                path,
+                strip_sei=strip_sei,
+                repeat_parameter_sets=repeat,
+            )
         yield path
     finally:
         os.remove(path)
@@ -2274,32 +2334,53 @@ def pyav_bt601_frames(path):
 # The frames that PyAV decodes, and the frames of the stream (packets)
 decodable_start_counts = {
     DecodableStart.H264_MID_GOP: (40, 42),
+    DecodableStart.H264_MID_GOP_AVI: (40, 42),
     DecodableStart.H264_OPEN_GOP: (52, 54),
+    DecodableStart.H264_NO_RECOVERY_POINT: (0, 54),
+    DecodableStart.H264_INTRA_AFTER_LEAD_IN: (0, 63),
+    DecodableStart.H264_INTRA_BEFORE_RECOVERY_POINT: (40, 63),
     DecodableStart.HEVC_CRA: (52, 54),
 }
+# The cases without a recovery point, which FFmpeg does not decode: the frames that DALI returns
+# are the frames of H264_OPEN_GOP
+decodable_start_no_recovery_point = (
+    DecodableStart.H264_NO_RECOVERY_POINT,
+    DecodableStart.H264_INTRA_AFTER_LEAD_IN,
+)
+
+
+def decodable_start_reference(case):
+    """The frames that DALI is to return for the case: the frames that PyAV decodes"""
+    if case in decodable_start_no_recovery_point:
+        case = DecodableStart.H264_OPEN_GOP
+    with decodable_start_file(case) as path:
+        return pyav_bt601_frames(path)
 
 
 def assert_frames_match_pyav(frames, frame_nums, reference, what):
     """frames[i] is the frame frame_nums[i] that PyAV decodes: the same conversion to RGB, so that
-    only its rounding differs (by much less than the frames next to each other, see
-    test_decodable_start_fixture)"""
+    only its rounding differs (by at most 1 in each value, while the frames next to each other
+    differ by more than 1.5 on average, see test_decodable_start_fixture)"""
     assert len(frames) == len(frame_nums), (what, len(frames), len(frame_nums))
     for frame, num in zip(frames, frame_nums):
         assert frame.shape == reference[num].shape, (what, num, frame.shape)
-        diff = np.abs(frame.astype(np.int32) - reference[num].astype(np.int32)).mean()
-        assert diff < 1, f"{what}: frame {num} differs from PyAV's by {diff}"
+        diff = np.abs(frame.astype(np.int32) - reference[num].astype(np.int32)).max()
+        assert diff <= 1, f"{what}: frame {num} differs from PyAV's by up to {diff}"
 
 
 @params(*DecodableStart)
 def test_decodable_start_fixture(case):
-    """PyAV skips the pictures that refer to pictures that are not in the stream, and the frames
-    next to each other differ enough for the tests below to tell them apart"""
+    """PyAV skips the pictures that refer to pictures that are not in the stream (all of them
+    without a recovery point), and the frames next to each other differ enough for the tests below
+    to tell them apart"""
     with decodable_start_file(case) as path:
         frames, packets = decodable_start_counts[case]
         with av.open(path) as container:
             assert len([p for p in container.demux(video=0) if p.size]) == packets
-        reference = pyav_bt601_frames(path)
-        assert len(reference) == frames, len(reference)
+        with av.open(path) as container:
+            assert sum(1 for _ in container.decode(video=0)) == frames
+        reference = decodable_start_reference(case)
+        assert len(reference) == (frames or 52), len(reference)
         neighbours = np.abs(reference[1:].astype(np.int32) - reference[:-1].astype(np.int32))
         assert neighbours.mean(axis=(1, 2, 3)).min() > 1.5
 
@@ -2308,9 +2389,9 @@ def test_decodable_start_fixture(case):
 def test_decodable_start_decoder(case):
     """The decoder returns the frames that PyAV decodes, read in a row and picked out of order"""
     skip_if_m60()
+    reference = decodable_start_reference(case)
+    n = len(reference)
     with decodable_start_file(case) as path:
-        reference = pyav_bt601_frames(path)
-        n = len(reference)
         picked = [n - 1, 0, n // 2, 1, 2, 3, 25, 13, n - 2, 0]
 
         @pipeline_def(batch_size=1, num_threads=1, device_id=0)
@@ -2336,9 +2417,9 @@ def test_decodable_start_reader(case, sequence_length):
     order of the samples"""
     skip_if_m60()
     batch_size = 3
+    reference = decodable_start_reference(case)
+    n = len(reference)
     with decodable_start_file(case) as path:
-        reference = pyav_bt601_frames(path)
-        n = len(reference)
 
         @pipeline_def(batch_size=batch_size, num_threads=2, device_id=0, seed=1234)
         def reader_pipe():
@@ -2363,6 +2444,60 @@ def test_decodable_start_reader(case, sequence_length):
             for i in range(batch_size):
                 nums = np.array(frame_nums[i]).reshape(-1).tolist()
                 assert_frames_match_pyav(np.array(videos[i]), nums, reference, f"{case}: reader")
+
+
+def test_decodable_start_parameter_sets_in_lead_in():
+    """The decoder gets the parameter sets of the lead-in that it skips: H.264 from the packet after
+    an IDR picture, with the SPS and PPS only in that packet, P- and B-pictures, then an I-picture
+    with a recovery point"""
+    skip_if_m60()
+    handle, path = tempfile.mkstemp(suffix=".ts")
+    os.close(handle)
+    try:
+        remux_from_packet(non_idr_videos[Codec.H264], 1, path)
+        reference = pyav_bt601_frames(path)
+        assert len(reference) == decodable_start_counts[DecodableStart.H264_OPEN_GOP][0]
+
+        @pipeline_def(batch_size=1, num_threads=1, device_id=0)
+        def decoder_pipe():
+            encoded = fn.external_source(
+                source=lambda: [np.fromfile(path, dtype=np.uint8)], dtype=types.UINT8
+            )
+            return fn.decoders.video(encoded, device="mixed")
+
+        (frames,) = decoder_pipe().run()
+        frames = np.array(frames.as_cpu()[0])
+        n = len(reference)
+        assert len(frames) == n, f"{len(frames)} frames, PyAV decodes {n}"
+        assert_frames_match_pyav(frames, range(n), reference, "parameter sets in the lead-in")
+    finally:
+        os.remove(path)
+
+
+def test_decodable_start_without_intra_picture():
+    """An H.264 stream without IDR pictures, recovery points and intra pictures has no picture that
+    decoding can start from: all its frames are indexed (no decoder outputs them right)"""
+    skip_if_m60()
+    first, _ = first_open_gop_keyframe(Codec.H264)
+    handle, path = tempfile.mkstemp(suffix=".ts")
+    os.close(handle)
+    try:
+        # the P- and B-pictures after the IDR picture, before the first intra picture after it
+        remux_from_packet(non_idr_videos[Codec.H264], 1, path, end_packet=first, strip_sei=True)
+        with av.open(path) as container:
+            packets = len([p for p in container.demux(video=0) if p.size])
+        assert packets == first - 1, packets
+
+        @pipeline_def(batch_size=1, num_threads=1, device_id=0)
+        def reader_pipe():
+            return fn.experimental.readers.video(
+                device="gpu", filenames=[path], sequence_length=1, name="Reader"
+            )
+
+        pipe = reader_pipe()
+        assert pipe.epoch_size("Reader") == packets
+    finally:
+        os.remove(path)
 
 
 # Frames are compared subsampled by this factor in each dimension: small enough to keep every file
