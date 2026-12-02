@@ -394,6 +394,8 @@ class NVDECCache {
                                    video_format->display_area.left;
       decoder_info.ulNumDecodeSurfaces = num_decode_surfaces;
       decoder_info.ulNumOutputSurfaces = 2;
+      // No deinterlacing: interlaced frames are output with their fields woven, like FFmpeg does
+      decoder_info.DeinterlaceMode = cudaVideoDeinterlaceMode_Weave;
 
       auto& area = decoder_info.display_area;
       area.left   = video_format->display_area.left;
@@ -938,11 +940,15 @@ int FramesDecoderGpu::HandlePictureDisplay(CUVIDPARSERDISPINFO *picture_display_
   current_pts_ = labels_from_parser_ ? picture_display_info->timestamp
                                      : surface_pts_[picture_display_info->picture_index];
 
+  // The decoder is created without deinterlacing (Weave), so an interlaced frame is output with
+  // its two fields woven, as the CPU backend does. The field flags are passed as the parser
+  // reports them: they only matter if a deinterlacing mode is ever used.
   CUVIDPROCPARAMS videoProcessingParameters = {};
-  videoProcessingParameters.progressive_frame = !picture_display_info->progressive_frame;
-  videoProcessingParameters.second_field = 1;
+  videoProcessingParameters.progressive_frame = picture_display_info->progressive_frame;
+  videoProcessingParameters.second_field = 0;  // one output per frame: its first field
   videoProcessingParameters.top_field_first = picture_display_info->top_field_first;
-  videoProcessingParameters.unpaired_field = 0;
+  // The parser reports a field without its pair with repeat_first_field = -1
+  videoProcessingParameters.unpaired_field = picture_display_info->repeat_first_field < 0;
   videoProcessingParameters.output_stream = stream_;
 
   assert(current_pts_ != AV_NOPTS_VALUE);

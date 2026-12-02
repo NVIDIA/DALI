@@ -400,6 +400,78 @@ def test_video_left_top_crop(crop_options):
         os.remove(path)
 
 
+def make_interlaced_video(codec, container_format, field_order, num_frames=12):
+    """Encodes interlaced frames whose two fields differ: the bottom field is the negative of the
+    top one, so a deinterlaced (or field-swapped) output would not match the woven picture."""
+    width, height = 320, 240
+    y, x = np.mgrid[:height, :width]
+    encoded = io.BytesIO()
+    with av.open(encoded, mode="w", format=container_format) as container:
+        try:
+            stream = container.add_stream(codec, rate=25)
+        except Exception:
+            raise SkipTest(f"{codec} is not available")
+        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+        if codec == "libx264":
+            stream.options = {"x264-params": f"{field_order}=1:keyint=4:bframes=2", "crf": "10"}
+        else:
+            stream.options = {"g": "4", "bf": "2", "qscale": "2"}
+        flags = av.codec.context.Flags
+        stream.codec_context.flags |= flags.interlaced_dct | flags.interlaced_me
+        for i in range(num_frames):
+            pixels = np.stack(
+                ((x * 255 // width + 8 * i) % 256, y * 255 // height, (x + y + 20 * i) % 256),
+                axis=-1,
+            ).astype(np.uint8)
+            pixels[1::2] = 255 - pixels[1::2]
+            frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
+            frame.pts = i
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return encoded.getvalue()
+
+
+@params(
+    ("libx264", "mp4", "tff"),
+    ("libx264", "mp4", "bff"),
+    ("mpeg4", "avi", "tff"),
+)
+def test_video_interlaced_frames_are_woven(codec, container_format, field_order):
+    """The GPU operators output an interlaced frame with its two fields woven, as FFmpeg does:
+    no deinterlacing, and the fields in their place, also after a seek."""
+    skip_if_m60()
+    data = make_interlaced_video(codec, container_format, field_order)
+    path = write_video(data, "." + container_format)
+    try:
+        with av.open(path) as container:
+            assert all(f.interlaced_frame for f in container.decode(video=0)), "not interlaced"
+        reference = decode_with_pyav(path)
+        frames = [9, 2, 7, 11]
+
+        @pipeline_def(batch_size=1, num_threads=2, device_id=0)
+        def pipeline():
+            video = fn.external_source(
+                source=lambda: [np.fromfile(path, dtype=np.uint8)], dtype=types.UINT8
+            )
+            return (
+                fn.decoders.video(video, device="mixed"),
+                fn.decoders.video(video, device="mixed", frames=frames),
+            )
+
+        sequential, selected = (np.array(out.as_cpu()[0]) for out in pipeline().run())
+        reader = read_video_gpu(path, len(reference), GpuVideoOp.READER)
+        assert sequential.shape == reference.shape, (sequential.shape, reference.shape)
+        np.testing.assert_array_equal(reader, sequential)
+        np.testing.assert_array_equal(selected, sequential[frames])
+        diff = np.abs(sequential.astype(int) - reference.astype(int))
+        # Swapping the fields, or deinterlacing them, gives errors of tens of levels
+        assert diff.mean() < 5.0, diff.mean()
+    finally:
+        os.remove(path)
+
+
 def assert_unsupported_cpu_codec(run_pipeline):
     with check_output_pattern(unsupported_cpu_codec_error):
         with assert_raises(RuntimeError):
