@@ -400,7 +400,7 @@ def test_video_left_top_crop(crop_options):
         os.remove(path)
 
 
-def make_interlaced_video(codec, container_format, field_order, num_frames=12):
+def make_interlaced_video(codec, container_format, field_order, num_frames=30):
     """Encodes interlaced frames whose two fields differ: the bottom field is the negative of the
     top one, so a deinterlaced (or field-swapped) output would not match the woven picture."""
     width, height = 320, 240
@@ -448,7 +448,9 @@ def test_video_interlaced_frames_are_woven(codec, container_format, field_order)
         with av.open(path) as container:
             assert all(f.interlaced_frame for f in container.decode(video=0)), "not interlaced"
         reference = decode_with_pyav(path)
-        frames = [9, 2, 7, 11]
+        # Forward leaps of more than kMinimumSeekLeap (10) frames, so that the decoder seeks (to the
+        # keyframes, every 4 frames) instead of decoding through
+        frames = [27, 2, 14]
 
         @pipeline_def(batch_size=1, num_threads=2, device_id=0)
         def pipeline():
