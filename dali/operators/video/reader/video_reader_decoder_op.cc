@@ -1625,8 +1625,9 @@ GOP). There are two differences from FFmpeg. An H.264 recovery point SEI message
 stream starts at the next IDR picture or recovery point with a zero count, where FFmpeg outputs the
 frames from the recovery point on. An H.264 stream without IDR pictures and zero-count recovery
 points (for example, one with gradual decoding refresh only) starts at its first intra picture,
-where FFmpeg outputs no frames, or only by a heuristic; without an intra picture, all its frames are
-kept.
+where FFmpeg outputs no frames, or only by a heuristic. Without an intra picture, nothing in the
+stream can be decoded: its frames are still counted (for example, in the reader's epoch), but
+reading them raises an error.
 
 The samples of a batch are decoded in parallel by several decoders, see `num_decoders`.
 Consecutive samples of one file that can be decoded without seeking are decoded by the same

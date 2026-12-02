@@ -2689,6 +2689,7 @@ def test_decodable_start_parameter_sets_in_lead_in():
     an IDR picture, with the SPS and PPS only in that packet, P- and B-pictures, then an I-picture
     with a recovery point. Read in a row only (not a DecodableStart case): a seek to frame 0 lands
     on that I-picture, after the parameter sets, which the decoder does not keep across a seek."""
+    # Seeking in such a stream is not covered yet: the decoder loses the parameter sets.
     skip_if_m60()
     handle, path = tempfile.mkstemp(suffix=".ts")
     os.close(handle)
@@ -2715,7 +2716,8 @@ def test_decodable_start_parameter_sets_in_lead_in():
 
 def test_decodable_start_without_intra_picture():
     """An H.264 stream without IDR pictures, recovery points and intra pictures has no picture that
-    decoding can start from: all its frames are indexed (no decoder outputs them right)"""
+    decoding can start from: all its frames are indexed, but nothing can be decoded, so that reading
+    them raises an error (with the GPU decoder and reader: H.264 is not enabled on the CPU)"""
     skip_if_m60()
     first, _ = first_open_gop_keyframe(Codec.H264)
     handle, path = tempfile.mkstemp(suffix=".ts")
@@ -2735,6 +2737,18 @@ def test_decodable_start_without_intra_picture():
 
         pipe = reader_pipe()
         assert pipe.epoch_size("Reader") == packets
+        with assert_raises(RuntimeError, regex="Frame 0 .* was not decoded"):
+            pipe.run()
+
+        @pipeline_def(batch_size=1, num_threads=1, device_id=0)
+        def decoder_pipe():
+            encoded = fn.external_source(
+                source=lambda: [np.fromfile(path, dtype=np.uint8)], dtype=types.UINT8
+            )
+            return fn.decoders.video(encoded, device="mixed")
+
+        with assert_raises(RuntimeError, regex="Frame 0 .* was not decoded"):
+            decoder_pipe().run()
     finally:
         os.remove(path)
 

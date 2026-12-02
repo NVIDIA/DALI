@@ -100,7 +100,8 @@ struct FrameIndex {
    * @brief An H.264 stream without IDR pictures and recovery points with a zero
    * recovery_frame_cnt (e.g. a stream with gradual decoding refresh only): decoding starts at its
    * first intra picture (see detail::DecodingStart), if it has one. Without one, no picture is
-   * known to start from, and the whole stream is indexed (first_decode_idx 0).
+   * known to start from: the whole stream is indexed (first_decode_idx 0), but decoding outputs
+   * no pictures, and reading a frame raises an error.
    */
   bool intra_start = false;
 
