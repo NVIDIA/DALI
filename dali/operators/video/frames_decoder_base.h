@@ -304,9 +304,8 @@ struct PacketPicture {
   // one (gradual decoding refresh)
   int recovery_frame_cnt = -1;
   // H.264, from the header of its first slice (with the parameter sets that it refers to, see
-  // H264ParameterSets): nal_ref_idc, frame_num and pic_order_cnt_lsb (only with
-  // pic_order_cnt_type 0), and the sizes of their ranges; -1 if unknown
-  int nal_ref_idc = -1;
+  // H264ParameterSets): frame_num and pic_order_cnt_lsb (only with pic_order_cnt_type 0; of the
+  // first field of a field pair), and the sizes of their ranges; -1 if unknown
   int frame_num = -1, max_frame_num = -1;
   int poc_lsb = -1, max_poc_lsb = -1;
 };
@@ -350,39 +349,32 @@ DLL_PUBLIC PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID cod
                                            H264ParameterSets *parameter_sets = nullptr);
 
 /**
- * @brief Whether pic_order_cnt_lsb `a` is before `b`, after (positive) or the same (0): their
- * difference, the shorter way around the range (max_poc_lsb).
+ * @brief Whether pic_order_cnt_lsb `a` is before `b` (negative), after (positive) or the same
+ * (0): their difference, the shorter way around the range (max_poc_lsb), as the derivation of
+ * PicOrderCntMsb has it (H.264 8.2.1.1): half the range is after.
  */
 inline int PocLsbDiff(int a, int b, int max_poc_lsb) {
   int diff = a - b;
-  if (diff >= max_poc_lsb / 2)
-    diff -= max_poc_lsb;
-  else if (diff < -max_poc_lsb / 2)
+  if (diff <= -max_poc_lsb / 2)
     diff += max_poc_lsb;
+  else if (diff > max_poc_lsb / 2)
+    diff -= max_poc_lsb;
   return diff;
 }
-
-/**
- * @brief The frame_num of the recovery point of an H.264 picture with a recovery point SEI
- * message, as libavcodec has it: recovery_frame_cnt frames later (modulo MaxFrameNum), or the
- * picture itself for an I-picture whose frame_num is recovery_frame_cnt (taken for a misplaced 0
- * count) while no other recovery point was seen (`valid_recovery_point`, which this updates).
- * -1 if frame_num is unknown.
- */
-DLL_PUBLIC int RecoveryFrameNum(const PacketPicture &picture, bool &valid_recovery_point);
 
 /**
  * @brief Whether a decoder that starts at the beginning of an H.264 or HEVC stream outputs the
  * picture, if it is the first one of the stream to be so: decoding starts at it.
  *
- * In HEVC, an IRAP picture (IDR, CRA or BLA). In H.264, an IDR picture or a picture with a
- * recovery point SEI message (PacketPicture::recovery_frame_cnt), as libavcodec has it: decoding
- * starts there, but the frames before the recovery point are not output (see RecoveryFrameNum).
- * Only in an H.264
- * stream that has neither (`intra_start`, see FrameIndex::intra_start), an intra picture: a
- * non-IDR intra picture does not empty the decoded picture buffer, and the pictures after it may
- * refer to pictures before it, so libavcodec starts there only by a heuristic (and not at all
- * with more than one reference picture), but then the stream has no better start.
+ * In HEVC, an IRAP picture (IDR, CRA or BLA). In H.264, an IDR picture or a picture that is its
+ * own recovery point (PacketPicture::recovery_frame_cnt 0), as libavcodec has it. Not yet a
+ * recovery point with a count (gradual decoding refresh), where libavcodec starts too but outputs
+ * the frames from a later picture on: NVDEC (as set up here) does not decode the pictures after
+ * it. Only in an H.264 stream that has neither (`intra_start`, see FrameIndex::intra_start), an
+ * intra picture: a non-IDR intra picture does not empty the decoded picture buffer, and the
+ * pictures after it may refer to pictures before it, so libavcodec starts there only by a
+ * heuristic (and not at all with more than one reference picture), but then the stream has no
+ * better start.
  */
 DLL_PUBLIC bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id,
                               bool intra_start = false);

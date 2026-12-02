@@ -1307,7 +1307,10 @@ bool FramesDecoderGpu::SendFrameToParser() {
     awaiting_start_ = false;
   } else if (skip_poc_before_ >= 0) {
     auto picture = read_picture();
-    if (picture.poc_lsb >= 0 && picture.max_poc_lsb == max_poc_lsb_) {
+    if (detail::DecodingStart(picture, codec_id)) {
+      // the next IDR picture or recovery point: pic_order_cnt_lsb starts over (as in the index)
+      skip_poc_before_ = -1;
+    } else if (picture.poc_lsb >= 0 && picture.max_poc_lsb == max_poc_lsb_) {
       int diff = detail::PocLsbDiff(picture.poc_lsb, skip_poc_before_, max_poc_lsb_);
       if (diff < 0) {
         LOG_LINE << "Skipping a leading picture of the start" << std::endl;

@@ -699,7 +699,7 @@ void H264ParameterSets::Read(const uint8_t *nal, int size) {
     unsigned id = r.Ue();
     switch (profile_idc) {
       case 100: case 110: case 122: case 244: case 44: case 83: case 86: case 118: case 128:
-      case 138: case 139: case 134: case 135: {
+      case 138: case 139: case 134: case 135: case 144: {
         unsigned chroma_format_idc = r.Ue();
         if (chroma_format_idc == 3)
           sps.separate_colour_plane = r.Bit();
@@ -776,17 +776,6 @@ const H264ParameterSets::Sps *H264ParameterSets::SpsOfPps(unsigned pps_id) const
   return sps != sps_.end() ? &sps->second : nullptr;
 }
 
-int RecoveryFrameNum(const PacketPicture &picture, bool &valid_recovery_point) {
-  if (picture.recovery_frame_cnt < 0 || picture.frame_num < 0)
-    return -1;
-  // as h264_field_start in libavcodec/h264_slice.c
-  if (picture.frame_num != picture.recovery_frame_cnt || !picture.intra)
-    valid_recovery_point = true;
-  if (!valid_recovery_point)
-    return picture.frame_num;
-  return (picture.frame_num + picture.recovery_frame_cnt) % picture.max_frame_num;
-}
-
 PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int length_size,
                                 H264ParameterSets *parameter_sets) {
   PacketPicture picture;
@@ -812,10 +801,8 @@ PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int 
       parameter_sets->Read(nal, size);
     } else if (type >= 1 && type <= 5) {  // a slice, or a partition of one
       bool first = picture.nal_type < 0;
-      if (first) {
+      if (first)
         picture.nal_type = type;
-        picture.nal_ref_idc = (nal[0] >> 5) & 3;
-      }
       bool intra = false;
       if (type == 1 || type == 5) {
         RbspReader r(nal + 1, size - 1);
@@ -839,7 +826,7 @@ PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int 
           if (r.IsWithinBounds()) {
             picture.frame_num = frame_num;
             picture.max_frame_num = 1 << sps->log2_max_frame_num;
-            if (poc_lsb >= 0 && !field) {
+            if (poc_lsb >= 0) {
               picture.poc_lsb = poc_lsb;
               picture.max_poc_lsb = 1 << sps->log2_max_poc_lsb;
             }
@@ -857,7 +844,7 @@ PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int 
 bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id, bool intra_start) {
   if (codec_id == AV_CODEC_ID_HEVC)
     return picture.nal_type >= 16 && picture.nal_type <= 21;  // IRAP
-  return picture.nal_type == 5 || (picture.nal_type >= 0 && picture.recovery_frame_cnt >= 0) ||
+  return picture.nal_type == 5 || (picture.nal_type >= 0 && picture.recovery_frame_cnt == 0) ||
          (intra_start && picture.intra);
 }
 
@@ -1194,22 +1181,16 @@ void FramesDecoderBase::BuildIndex() {
   // HEVC: the RASL pictures of a CRA or BLA picture that decoding starts from, before the next IRAP
   // picture, refer to the pictures before it
   bool skip_rasl = false;
-  // H.264: the frame_num of the recovery point of a start picture with a recovery point SEI
-  // message (see detail::RecoveryFrameNum), until it is reached; -1 otherwise. The frames before
-  // it are not output: those decoded before it are held until then, and those shown before it
-  // are left out.
-  int recovery_frame = -1;
-  bool valid_recovery_point = false;
-  std::vector<HeldPacket> before_recovery;
   detail::H264ParameterSets h264_parameter_sets;
   if (codec_id == AV_CODEC_ID_H264)
     h264_parameter_sets.ReadExtradata(codecpar);
-  // H.264: the pictures after the picture that the frames are shown from (the start, or its
-  // recovery point), if it is not an IDR picture (e.g. the I-picture of an open GOP with a
-  // recovery point SEI), and shown before it refer to the pictures before the start. With
+  // H.264: the pictures after the start, if it is not an IDR picture (e.g. the I-picture of an
+  // open GOP with a recovery point SEI), and shown before it refer to the pictures before it. With
   // timestamps, until the next picture that decoding can start from (after which they may wrap
   // around); in decoding order (AVI), by pic_order_cnt_lsb, until the first picture after it in
-  // display order.
+  // display order or the next picture that decoding can start from (whose pic_order_cnt_lsb is
+  // not comparable). A memory_management_control_operation 5 also resets the order, but it is
+  // not read: such a stream may lose some of these pictures.
   bool skip_shown_before_start = false;
   int start_poc_lsb = -1, max_poc_lsb = -1;
   bool poc_order = index_.decode_order_timestamps;
@@ -1319,17 +1300,19 @@ void FramesDecoderBase::BuildIndex() {
     // Regular frame, not a flush frame
     entry.is_flush_frame = false;
 
-    if (!started || skip_rasl || skip_shown_before_start || recovery_frame >= 0 ||
-        start_poc_lsb >= 0) {
+    if (!started || skip_rasl || skip_shown_before_start || start_poc_lsb >= 0) {
       auto picture = detail::ReadPacketPicture(
           *packet, codec_id, nal_length_size,
           codec_id == AV_CODEC_ID_H264 ? &h264_parameter_sets : nullptr);
       HeldPacket held = {entry, packet->duration, packet->size > 0, picture.poc_lsb,
                          picture.max_poc_lsb};
       // The next IDR picture or recovery point: the pictures after it do not refer to the pictures
-      // before the start (and their timestamps may wrap around)
-      if (started && skip_shown_before_start && detail::DecodingStart(picture, codec_id))
+      // before the start (and their timestamps may wrap around, and their pic_order_cnt_lsb
+      // starts over)
+      if (started && detail::DecodingStart(picture, codec_id)) {
         skip_shown_before_start = false;
+        start_poc_lsb = -1;
+      }
       if (!started) {
         if (!detail::DecodingStart(picture, codec_id)) {
           LOG_LINE << "Packet " << entry.decode_idx << " before the first picture that decoding "
@@ -1347,19 +1330,7 @@ void FramesDecoderBase::BuildIndex() {
           has_hidden_packets = true;  // the lead-in is not decoded, but a seek can land on it
         int type = picture.nal_type;
         skip_rasl = codec_id == AV_CODEC_ID_HEVC && (type <= 18 || type == 21);  // BLA or CRA
-        if (codec_id == AV_CODEC_ID_H264)
-          recovery_frame = detail::RecoveryFrameNum(picture, valid_recovery_point);
-        if (recovery_frame < 0)
-          show_from(entry.pts, picture);
-      } else if (recovery_frame >= 0) {
-        // Another recovery point, maybe an earlier one (as libavcodec takes it)
-        if (picture.recovery_frame_cnt >= 0 && picture.frame_num >= 0) {
-          int distance = (recovery_frame - picture.frame_num + picture.max_frame_num) %
-                         picture.max_frame_num;
-          int other = detail::RecoveryFrameNum(picture, valid_recovery_point);
-          if (distance > picture.recovery_frame_cnt)
-            recovery_frame = other;
-        }
+        show_from(entry.pts, picture);
       } else if (start_poc_lsb >= 0) {
         // In display order, before the picture that the frames are shown from, or after it
         if (picture.poc_lsb >= 0 && picture.max_poc_lsb == max_poc_lsb) {
@@ -1382,23 +1353,6 @@ void FramesDecoderBase::BuildIndex() {
                  << std::endl;
         has_hidden_packets = true;
         continue;
-      }
-      if (recovery_frame >= 0) {
-        // The recovery point: a reference picture with its frame_num, maybe the start itself
-        if (picture.frame_num != recovery_frame || picture.nal_ref_idc <= 0) {
-          LOG_LINE << "Packet " << entry.decode_idx << " before the recovery point" << std::endl;
-          before_recovery.push_back(held);
-          has_hidden_packets = true;
-          continue;
-        }
-        recovery_frame = -1;
-        show_from(entry.pts, picture);
-        // Those decoded before it and shown after it (not with timestamps in decoding order)
-        for (auto &p : before_recovery) {
-          if (!poc_order && p.entry.pts >= start_pts)
-            add_held(p);
-        }
-        before_recovery.clear();
       }
     }
     if (skip_shown_before_start && entry.pts < start_pts) {

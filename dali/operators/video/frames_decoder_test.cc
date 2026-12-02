@@ -3027,14 +3027,14 @@ TEST(NalFramingTest, DecodingStart) {
     append(recovery, sei, static_cast<int>(sei.size()));
     append(recovery, {0x01, 0xA0}, 50);  // a B slice
     EXPECT_TRUE(DecodingStartsAt(AV_CODEC_ID_H264, recovery, length_size)) << "recovery point";
-    // ...with any recovery_frame_cnt (the first ue(v) of the payload): with 1 (ue(v) "010"),
-    // decoding starts there too, but the frames are output from a later picture on (gradual
-    // decoding refresh, see detail::RecoveryFrameNum)
+    // ...with recovery_frame_cnt 0 (the first ue(v) of the payload): with 1 (ue(v) "010"), the
+    // pictures are right only from a later picture on (gradual decoding refresh), which is not a
+    // start yet (see detail::DecodingStart)
     std::vector<uint8_t> later_sei = {0x06, 0x06, 0x01, 0x50, 0x80};
     std::vector<uint8_t> later_recovery;
     append(later_recovery, later_sei, static_cast<int>(later_sei.size()));
-    append(later_recovery, {0x41, 0xC0}, 50);  // a P slice
-    EXPECT_TRUE(DecodingStartsAt(AV_CODEC_ID_H264, later_recovery, length_size))
+    append(later_recovery, {0x41, 0x88}, 50);  // an I slice
+    EXPECT_FALSE(DecodingStartsAt(AV_CODEC_ID_H264, later_recovery, length_size))
         << "recovery point 1 frame later";
     // ...not other messages
     std::vector<uint8_t> other_sei = {0x06, 0x05, 0x03, 0x00, 0x00, 0x03, 0x06, 0x80};
@@ -3112,33 +3112,6 @@ TEST(NalFramingTest, ParameterSets) {
   EXPECT_TRUE(parameter_sets(AV_CODEC_ID_H264, slice, 4).empty());
 }
 
-// Where libavcodec outputs the frames from after a recovery point SEI message (h264_field_start)
-TEST(NalFramingTest, RecoveryFrameNum) {
-  auto picture = [](int frame_num, int recovery_frame_cnt, bool intra) {
-    detail::PacketPicture p;
-    p.nal_type = 1;
-    p.intra = intra;
-    p.frame_num = frame_num;
-    p.max_frame_num = 16;
-    p.recovery_frame_cnt = recovery_frame_cnt;
-    return p;
-  };
-  bool valid = false;
-  EXPECT_EQ(detail::RecoveryFrameNum(picture(3, 5, false), valid), 8);
-  EXPECT_TRUE(valid);
-  EXPECT_EQ(detail::RecoveryFrameNum(picture(14, 5, false), valid), 3);  // modulo MaxFrameNum
-  // an I-picture whose frame_num is the count, before any other recovery point: the picture
-  // itself
-  valid = false;
-  EXPECT_EQ(detail::RecoveryFrameNum(picture(5, 5, true), valid), 5);
-  EXPECT_FALSE(valid);
-  EXPECT_EQ(detail::RecoveryFrameNum(picture(2, 5, true), valid), 7);
-  EXPECT_EQ(detail::RecoveryFrameNum(picture(5, 5, true), valid), 10);  // after a valid one
-  // without a recovery point, or without frame_num (no parameter sets)
-  EXPECT_EQ(detail::RecoveryFrameNum(picture(3, -1, false), valid), -1);
-  EXPECT_EQ(detail::RecoveryFrameNum(picture(-1, 5, false), valid), -1);
-}
-
 // What the GPU decoder sends before a picture that the bitstream filter adds no parameter sets to
 TEST(NalFramingTest, ExtradataParameterSets) {
   auto extradata_parameter_sets = [](AVCodecID codec, std::vector<uint8_t> extradata) {
@@ -3167,6 +3140,381 @@ TEST(NalFramingTest, ExtradataParameterSets) {
             (std::vector<uint8_t>{0, 0, 0, 1, 0x40, 0x01}));
   // Annex B extradata: the parameter sets are in the stream
   EXPECT_TRUE(extradata_parameter_sets(AV_CODEC_ID_H264, kAnnexBExtradata).empty());
+}
+
+namespace {
+
+// Writes the bits of an H.264 NAL unit: its header, then the syntax elements of its RBSP
+class NalWriter {
+ public:
+  explicit NalWriter(uint8_t header) : bytes_{header} {}
+
+  NalWriter &U(int n, unsigned value) {  // u(n)
+    for (int i = n - 1; i >= 0; i--)
+      bits_.push_back((value >> i) & 1);
+    return *this;
+  }
+  NalWriter &Ue(unsigned value) {  // ue(v)
+    uint64_t code = static_cast<uint64_t>(value) + 1;
+    int length = 0;
+    while ((code >> length) > 1)
+      length++;
+    U(length, 0);
+    for (int i = length; i >= 0; i--)
+      bits_.push_back((code >> i) & 1);
+    return *this;
+  }
+  NalWriter &Se(int value) {  // se(v)
+    return Ue(value > 0 ? 2 * value - 1 : -2 * value);
+  }
+
+  // The NAL unit, with rbsp_trailing_bits and emulation prevention bytes, after a start code
+  std::vector<uint8_t> AnnexB() const {
+    std::vector<uint8_t> rbsp;
+    auto bits = bits_;
+    bits.push_back(1);
+    while (bits.size() % 8)
+      bits.push_back(0);
+    for (size_t i = 0; i < bits.size(); i += 8) {
+      uint8_t byte = 0;
+      for (size_t j = 0; j < 8; j++)
+        byte = byte << 1 | bits[i + j];
+      rbsp.push_back(byte);
+    }
+    std::vector<uint8_t> out = {0, 0, 0, 1};
+    out.insert(out.end(), bytes_.begin(), bytes_.end());
+    int zeros = 0;
+    for (uint8_t byte : rbsp) {
+      if (zeros >= 2 && byte <= 3) {
+        out.push_back(3);
+        zeros = 0;
+      }
+      out.push_back(byte);
+      zeros = byte == 0 ? zeros + 1 : 0;
+    }
+    return out;
+  }
+
+ private:
+  std::vector<uint8_t> bytes_;
+  std::vector<int> bits_;
+};
+
+struct SpsParams {
+  unsigned id = 0;
+  unsigned profile_idc = 66;
+  unsigned chroma_format_idc = 1;  // with a high profile
+  bool separate_colour_plane = false;
+  bool scaling_lists = false;
+  unsigned log2_max_frame_num = 4;
+  unsigned poc_type = 0;
+  unsigned log2_max_poc_lsb = 4;
+  bool frame_mbs_only = true;
+};
+
+std::vector<uint8_t> Sps(const SpsParams &p) {
+  NalWriter w(0x67);
+  w.U(8, p.profile_idc).U(8, 0).U(8, 40).Ue(p.id);
+  bool high = p.profile_idc != 66 && p.profile_idc != 77 && p.profile_idc != 88;
+  if (high) {
+    w.Ue(p.chroma_format_idc);
+    if (p.chroma_format_idc == 3)
+      w.U(1, p.separate_colour_plane);
+    w.Ue(0).Ue(0).U(1, 0).U(1, p.scaling_lists);
+    if (p.scaling_lists) {
+      for (int i = 0; i < (p.chroma_format_idc != 3 ? 8 : 12); i++) {
+        w.U(1, i % 3 != 2);  // seq_scaling_list_present_flag
+        if (i % 3 == 2)
+          continue;
+        int size = i < 6 ? 16 : 64;
+        if (i % 3 == 1) {
+          w.Se(-8);  // nextScale 0 (useDefaultScalingMatrixFlag): the end of the list
+        } else {
+          for (int j = 0; j < size; j++)
+            w.Se(j % 2 ? -5 : 7);
+        }
+      }
+    }
+  }
+  w.Ue(p.log2_max_frame_num - 4).Ue(p.poc_type);
+  if (p.poc_type == 0) {
+    w.Ue(p.log2_max_poc_lsb - 4);
+  } else if (p.poc_type == 1) {
+    w.U(1, 0).Se(-2).Se(3).Ue(3).Se(1).Se(-1).Se(4);
+  }
+  w.Ue(4).U(1, 0).Ue(79).Ue(44).U(1, p.frame_mbs_only);
+  if (!p.frame_mbs_only)
+    w.U(1, 0);  // mb_adaptive_frame_field_flag
+  w.U(1, 1).U(1, 0).U(1, 0);  // direct_8x8_inference_flag, no cropping, no VUI
+  return w.AnnexB();
+}
+
+std::vector<uint8_t> Pps(unsigned id, unsigned sps_id) {
+  return NalWriter(0x68).Ue(id).Ue(sps_id).U(1, 0).U(1, 0).Ue(0).AnnexB();
+}
+
+struct SliceParams {
+  bool idr = false;
+  unsigned pps_id = 0;
+  unsigned colour_plane_id = 0;  // with separate_colour_plane_flag
+  unsigned frame_num = 0;
+  int field = -1;  // without frame_mbs_only_flag: -1 a frame, 0 the top field, 1 the bottom one
+  unsigned idr_pic_id = 0;
+  unsigned poc_lsb = 0;  // with pic_order_cnt_type 0
+};
+
+std::vector<uint8_t> Slice(const SpsParams &sps, const SliceParams &p) {
+  NalWriter w(p.idr ? 0x65 : 0x41);
+  w.Ue(0).Ue(p.idr ? 7 : 5).Ue(p.pps_id);
+  if (sps.separate_colour_plane)
+    w.U(2, p.colour_plane_id);
+  w.U(sps.log2_max_frame_num, p.frame_num);
+  if (!sps.frame_mbs_only) {
+    w.U(1, p.field >= 0);
+    if (p.field >= 0)
+      w.U(1, p.field);
+  }
+  if (p.idr)
+    w.Ue(p.idr_pic_id);
+  if (sps.poc_type == 0)
+    w.U(sps.log2_max_poc_lsb, p.poc_lsb);
+  w.Ue(1).Se(0);  // more of the header (not read)
+  return w.AnnexB();
+}
+
+detail::PacketPicture ReadPicture(const std::vector<std::vector<uint8_t>> &nals,
+                                  detail::H264ParameterSets &parameter_sets) {
+  std::vector<uint8_t> data;
+  for (auto &nal : nals)
+    data.insert(data.end(), nal.begin(), nal.end());
+  AVPacket packet = {};
+  packet.data = data.data();
+  packet.size = static_cast<int>(data.size());
+  return detail::ReadPacketPicture(packet, AV_CODEC_ID_H264, 0, &parameter_sets);
+}
+
+}  // namespace
+
+// frame_num and pic_order_cnt_lsb from the slice header, with the parameter sets in the packet
+TEST(H264SliceHeaderTest, FrameNumAndPocLsb) {
+  SpsParams sps;
+  sps.log2_max_frame_num = 6;
+  sps.log2_max_poc_lsb = 8;
+  SliceParams slice;
+  slice.idr = true;
+  slice.idr_pic_id = 3;
+  slice.poc_lsb = 10;
+  detail::H264ParameterSets ps;
+  auto picture = ReadPicture({Sps(sps), Pps(0, 0), Slice(sps, slice)}, ps);
+  EXPECT_EQ(picture.nal_type, 5);
+  EXPECT_TRUE(picture.intra);
+  EXPECT_EQ(picture.frame_num, 0);
+  EXPECT_EQ(picture.max_frame_num, 64);
+  EXPECT_EQ(picture.poc_lsb, 10);
+  EXPECT_EQ(picture.max_poc_lsb, 256);
+  // the next packet, with the parameter sets read before; with zeros that need emulation
+  // prevention bytes (frame_num 0 of 16 bits, then pic_order_cnt_lsb 1)
+  sps.log2_max_frame_num = 16;
+  sps.log2_max_poc_lsb = 16;
+  ReadPicture({Sps(sps)}, ps);
+  slice = {};
+  slice.poc_lsb = 1;
+  picture = ReadPicture({Slice(sps, slice)}, ps);
+  EXPECT_EQ(picture.nal_type, 1);
+  EXPECT_FALSE(picture.intra);
+  EXPECT_EQ(picture.frame_num, 0);
+  EXPECT_EQ(picture.max_frame_num, 65536);
+  EXPECT_EQ(picture.poc_lsb, 1);
+  EXPECT_EQ(picture.max_poc_lsb, 65536);
+  slice.frame_num = 40000;
+  slice.poc_lsb = 65535;
+  picture = ReadPicture({Slice(sps, slice)}, ps);
+  EXPECT_EQ(picture.frame_num, 40000);
+  EXPECT_EQ(picture.poc_lsb, 65535);
+  // without parameter sets: unknown
+  detail::H264ParameterSets none;
+  picture = ReadPicture({Slice(sps, slice)}, none);
+  EXPECT_EQ(picture.nal_type, 1);
+  EXPECT_EQ(picture.frame_num, -1);
+  EXPECT_EQ(picture.poc_lsb, -1);
+}
+
+// The high profiles have more SPS fields, and scaling lists that are skipped
+TEST(H264SliceHeaderTest, HighProfilesAndScalingLists) {
+  for (unsigned profile : {100u, 110u, 122u, 244u, 44u, 83u, 86u, 118u, 128u, 138u, 139u, 134u,
+                           135u, 144u}) {
+    for (bool scaling_lists : {false, true}) {
+      for (unsigned chroma_format_idc : {0u, 1u, 3u}) {
+        SpsParams sps;
+        sps.profile_idc = profile;
+        sps.chroma_format_idc = chroma_format_idc;
+        sps.scaling_lists = scaling_lists;
+        sps.log2_max_frame_num = 9;
+        sps.log2_max_poc_lsb = 7;
+        SliceParams slice;
+        slice.frame_num = 300;
+        slice.poc_lsb = 99;
+        detail::H264ParameterSets ps;
+        auto picture = ReadPicture({Sps(sps), Pps(0, 0), Slice(sps, slice)}, ps);
+        EXPECT_EQ(picture.frame_num, 300) << "profile_idc " << profile << ", scaling lists "
+                                          << scaling_lists << ", chroma_format_idc "
+                                          << chroma_format_idc;
+        EXPECT_EQ(picture.max_frame_num, 512) << "profile_idc " << profile;
+        EXPECT_EQ(picture.poc_lsb, 99) << "profile_idc " << profile << ", scaling lists "
+                                       << scaling_lists << ", chroma_format_idc "
+                                       << chroma_format_idc;
+        EXPECT_EQ(picture.max_poc_lsb, 128) << "profile_idc " << profile;
+      }
+    }
+  }
+}
+
+// 4:4:4 coded as three colour planes: colour_plane_id before frame_num
+TEST(H264SliceHeaderTest, SeparateColourPlanes) {
+  for (unsigned profile : {244u, 44u, 144u}) {
+    SpsParams sps;
+    sps.profile_idc = profile;
+    sps.chroma_format_idc = 3;
+    sps.separate_colour_plane = true;
+    for (unsigned plane : {0u, 1u, 2u}) {
+      SliceParams slice;
+      slice.colour_plane_id = plane;
+      slice.frame_num = 13;
+      slice.poc_lsb = 6;
+      detail::H264ParameterSets ps;
+      auto picture = ReadPicture({Sps(sps), Pps(0, 0), Slice(sps, slice)}, ps);
+      EXPECT_EQ(picture.frame_num, 13) << "profile_idc " << profile << ", plane " << plane;
+      EXPECT_EQ(picture.poc_lsb, 6) << "profile_idc " << profile << ", plane " << plane;
+    }
+  }
+}
+
+// Interlaced streams (frame_mbs_only_flag 0): a frame (MBAFF), or a field of a field pair (PAFF),
+// whose pic_order_cnt_lsb (of the first field, of an IDR one after idr_pic_id) is read too
+TEST(H264SliceHeaderTest, Fields) {
+  SpsParams sps;
+  sps.frame_mbs_only = false;
+  sps.log2_max_poc_lsb = 6;
+  for (bool idr : {false, true}) {
+    for (int field : {-1, 0, 1}) {
+      SliceParams slice;
+      slice.idr = idr;
+      slice.idr_pic_id = 65535;
+      slice.field = field;
+      slice.frame_num = idr ? 0 : 7;
+      slice.poc_lsb = 21;
+      detail::H264ParameterSets ps;
+      auto picture = ReadPicture({Sps(sps), Pps(0, 0), Slice(sps, slice)}, ps);
+      EXPECT_EQ(picture.frame_num, slice.frame_num) << "IDR " << idr << ", field " << field;
+      EXPECT_EQ(picture.poc_lsb, 21) << "IDR " << idr << ", field " << field;
+      EXPECT_EQ(picture.max_poc_lsb, 64) << "IDR " << idr << ", field " << field;
+    }
+  }
+  // a packet with both fields: the first one
+  SliceParams top, bottom;
+  top.field = 0;
+  top.poc_lsb = 20;
+  bottom.field = 1;
+  bottom.poc_lsb = 21;
+  detail::H264ParameterSets ps;
+  auto picture = ReadPicture({Sps(sps), Pps(0, 0), Slice(sps, top), Slice(sps, bottom)}, ps);
+  EXPECT_EQ(picture.poc_lsb, 20);
+}
+
+// pic_order_cnt_type 1 and 2 have no pic_order_cnt_lsb (the picture order follows frame_num)
+TEST(H264SliceHeaderTest, PocTypes1And2) {
+  for (unsigned poc_type : {1u, 2u}) {
+    SpsParams sps;
+    sps.poc_type = poc_type;
+    sps.log2_max_frame_num = 5;
+    SliceParams slice;
+    slice.frame_num = 17;
+    detail::H264ParameterSets ps;
+    auto picture = ReadPicture({Sps(sps), Pps(0, 0), Slice(sps, slice)}, ps);
+    EXPECT_EQ(picture.frame_num, 17) << "pic_order_cnt_type " << poc_type;
+    EXPECT_EQ(picture.max_frame_num, 32) << "pic_order_cnt_type " << poc_type;
+    EXPECT_EQ(picture.poc_lsb, -1) << "pic_order_cnt_type " << poc_type;
+    EXPECT_EQ(picture.max_poc_lsb, -1) << "pic_order_cnt_type " << poc_type;
+  }
+}
+
+// A slice refers to its PPS, and that to its SPS, by id; a later set replaces one with its id
+TEST(H264SliceHeaderTest, SeveralParameterSets) {
+  SpsParams sps0, sps3;
+  sps0.log2_max_frame_num = 4;
+  sps0.log2_max_poc_lsb = 5;
+  sps3.id = 3;
+  sps3.profile_idc = 100;
+  sps3.log2_max_frame_num = 8;
+  sps3.log2_max_poc_lsb = 10;
+  detail::H264ParameterSets ps;
+  ReadPicture({Sps(sps0), Sps(sps3), Pps(0, 0), Pps(5, 3), Pps(255, 3)}, ps);
+  ASSERT_NE(ps.SpsOfPps(0), nullptr);
+  EXPECT_EQ(ps.SpsOfPps(0)->log2_max_frame_num, 4);
+  ASSERT_NE(ps.SpsOfPps(5), nullptr);
+  EXPECT_EQ(ps.SpsOfPps(5)->log2_max_frame_num, 8);
+  ASSERT_NE(ps.SpsOfPps(255), nullptr);
+  EXPECT_EQ(ps.SpsOfPps(1), nullptr);
+  SliceParams slice;
+  slice.frame_num = 200;
+  slice.poc_lsb = 1000;
+  slice.pps_id = 5;
+  auto picture = ReadPicture({Slice(sps3, slice)}, ps);
+  EXPECT_EQ(picture.frame_num, 200);
+  EXPECT_EQ(picture.max_frame_num, 256);
+  EXPECT_EQ(picture.poc_lsb, 1000);
+  EXPECT_EQ(picture.max_poc_lsb, 1024);
+  slice.frame_num = 9;
+  slice.poc_lsb = 30;
+  slice.pps_id = 0;
+  picture = ReadPicture({Slice(sps0, slice)}, ps);
+  EXPECT_EQ(picture.frame_num, 9);
+  EXPECT_EQ(picture.max_frame_num, 16);
+  EXPECT_EQ(picture.poc_lsb, 30);
+  // PPS 0 now names SPS 3
+  picture = ReadPicture({Pps(0, 3), Slice(sps3, slice)}, ps);
+  EXPECT_EQ(picture.max_frame_num, 256);
+  EXPECT_EQ(picture.poc_lsb, 30);
+  // SPS 3 replaced
+  sps3.log2_max_poc_lsb = 4;
+  slice.poc_lsb = 11;
+  picture = ReadPicture({Sps(sps3), Slice(sps3, slice)}, ps);
+  EXPECT_EQ(picture.poc_lsb, 11);
+  EXPECT_EQ(picture.max_poc_lsb, 16);
+}
+
+// A PPS that names an SPS not seen (yet): the slice header is not read until the SPS comes
+TEST(H264SliceHeaderTest, PpsBeforeItsSps) {
+  SpsParams sps;
+  sps.id = 7;
+  sps.log2_max_frame_num = 10;
+  SliceParams slice;
+  slice.frame_num = 513;
+  slice.poc_lsb = 3;
+  slice.pps_id = 2;
+  detail::H264ParameterSets ps;
+  auto picture = ReadPicture({Pps(2, 7), Slice(sps, slice)}, ps);
+  EXPECT_EQ(ps.SpsOfPps(2), nullptr);
+  EXPECT_EQ(picture.frame_num, -1);
+  EXPECT_EQ(picture.poc_lsb, -1);
+  picture = ReadPicture({Sps(sps), Slice(sps, slice)}, ps);
+  EXPECT_EQ(picture.frame_num, 513);
+  EXPECT_EQ(picture.poc_lsb, 3);
+}
+
+// Which way pic_order_cnt_lsb goes (H.264 8.2.1.1): half the range is after
+TEST(H264SliceHeaderTest, PocLsbDiff) {
+  EXPECT_EQ(detail::PocLsbDiff(5, 5, 16), 0);
+  EXPECT_EQ(detail::PocLsbDiff(6, 5, 16), 1);
+  EXPECT_EQ(detail::PocLsbDiff(4, 5, 16), -1);
+  EXPECT_EQ(detail::PocLsbDiff(0, 15, 16), 1);
+  EXPECT_EQ(detail::PocLsbDiff(15, 0, 16), -1);
+  EXPECT_EQ(detail::PocLsbDiff(7, 0, 16), 7);
+  EXPECT_EQ(detail::PocLsbDiff(9, 0, 16), -7);
+  EXPECT_EQ(detail::PocLsbDiff(8, 0, 16), 8);
+  EXPECT_EQ(detail::PocLsbDiff(0, 8, 16), 8);
+  EXPECT_EQ(detail::PocLsbDiff(12, 4, 16), 8);
+  EXPECT_EQ(detail::PocLsbDiff(4, 12, 16), 8);
 }
 
 }  // namespace dali
