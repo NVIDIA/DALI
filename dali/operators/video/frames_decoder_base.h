@@ -93,13 +93,13 @@ struct FrameIndex {
    * An H.264 or HEVC stream can start with packets that no decoder can output, as they refer to
    * pictures that are not in the stream: e.g. a capture that starts in the middle of a GOP. The
    * index leaves them out, and decoding starts at the first picture that it can start from (see
-   * detail::DecodingStart), which is at this position.
+   * detail::IsDecodingStart), which is at this position.
    */
   int first_decode_idx = 0;
   /**
    * @brief An H.264 stream without IDR pictures and recovery points with a zero
    * recovery_frame_cnt (e.g. a stream with gradual decoding refresh only): decoding starts at its
-   * first intra picture (see detail::DecodingStart), if it has one. Without one, no picture is
+   * first intra picture (see detail::IsDecodingStart), if it has one. Without one, no picture is
    * known to start from: the whole stream is indexed (first_decode_idx 0), but decoding outputs
    * no pictures, and reading a frame raises an error.
    */
@@ -336,7 +336,7 @@ DLL_PUBLIC bool HasKeyframeNal(const AVPacket &packet, AVCodecID codec_id, int l
 
 /**
  * @brief What decoding needs to know of the picture of an H.264 or HEVC packet to tell whether it
- * can be decoded when decoding starts at the beginning of the stream (see DecodingStart).
+ * can be decoded when decoding starts at the beginning of the stream (see IsDecodingStart).
  */
 struct PacketPicture {
   int nal_type = -1;           // the type of the first slice (VCL NAL unit); -1 if none
@@ -417,7 +417,7 @@ inline int PocLsbDiff(int a, int b, int max_poc_lsb) {
  * heuristic (and not at all with more than one reference picture), but then the stream has no
  * better start.
  */
-DLL_PUBLIC bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id,
+DLL_PUBLIC bool IsDecodingStart(const PacketPicture &picture, AVCodecID codec_id,
                               bool intra_start = false);
 
 /**
@@ -443,12 +443,12 @@ class DLL_PUBLIC LeadingPictureFilter {
    * @brief Decoding starts at the picture, with this timestamp (its pts, or its dts without one).
    */
   void Start(const PacketPicture &picture, AVCodecID codec_id, int64_t timestamp);
-  /** @brief Whether the pictures that follow are to be read (see Skip). */
-  bool Active() const {
+  /** @brief Whether the pictures that follow are to be read (see ShouldSkip). */
+  bool IsActive() const {
     return start_timestamp_ != AV_NOPTS_VALUE || start_poc_lsb_ >= 0;
   }
   /** @brief Whether the next picture, in decoding order, is a leading picture of the start. */
-  bool Skip(const PacketPicture &picture, AVCodecID codec_id, int64_t timestamp);
+  bool ShouldSkip(const PacketPicture &picture, AVCodecID codec_id, int64_t timestamp);
   void Reset() {
     start_timestamp_ = AV_NOPTS_VALUE;
     start_poc_lsb_ = max_poc_lsb_ = -1;

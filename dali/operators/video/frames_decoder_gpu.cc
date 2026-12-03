@@ -1284,7 +1284,7 @@ bool FramesDecoderGpu::SendFrameToParser() {
   if (awaiting_start_) {
     if (HasIndex() && (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC)) {
       auto picture = read_picture();
-      bool start = detail::DecodingStart(picture, codec_id, index_.intra_start);
+      bool start = detail::IsDecodingStart(picture, codec_id, index_.intra_start);
       if (!start && from_stream_start_ && index_.first_decode_idx > 0) {
         LOG_LINE << "Skipping packet " << packet_->pts << " of the lead-in" << std::endl;
         SendParameterSets();
@@ -1305,7 +1305,7 @@ bool FramesDecoderGpu::SendFrameToParser() {
         ParseParameterSets(detail::ExtradataParameterSets(*codec_params_));
     }
     awaiting_start_ = false;
-  } else if (leading_.Active() && leading_.Skip(read_picture(), codec_id, timestamp)) {
+  } else if (leading_.IsActive() && leading_.ShouldSkip(read_picture(), codec_id, timestamp)) {
     LOG_LINE << "Skipping packet " << timestamp << ", a leading picture of the start" << std::endl;
     SendParameterSets();
     return false;

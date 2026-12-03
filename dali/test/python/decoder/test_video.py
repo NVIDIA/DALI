@@ -2598,7 +2598,7 @@ def assert_frames_match_pyav(frames, frame_nums, reference, what):
     only its rounding differs (by at most 1 in each value, while the frames next to each other
     differ by more than 1.5 on average, see test_decodable_start_fixture)"""
     assert len(frames) == len(frame_nums), (what, len(frames), len(frame_nums))
-    for frame, num in zip(frames, frame_nums):
+    for frame, num in zip(frames, frame_nums, strict=True):
         assert frame.shape == reference[num].shape, (what, num, frame.shape)
         diff = np.abs(frame.astype(np.int32) - reference[num].astype(np.int32)).max()
         assert diff <= 1, f"{what}: frame {num} differs from PyAV's by up to {diff}"

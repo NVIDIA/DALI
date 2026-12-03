@@ -573,6 +573,7 @@ class RbspReader {
     }
     unsigned bit = (cur_ >> (7 - bit_)) & 1;
     bit_ = (bit_ + 1) & 7;
+    bits_read_++;
     return bit;
   }
 
@@ -607,6 +608,9 @@ class RbspReader {
 
   bool IsWithinBounds() const { return pos_ <= size_; }
 
+  // RBSP bits read so far (without the emulation prevention bytes)
+  int64_t BitsRead() const { return bits_read_; }
+
  private:
   const uint8_t *data_;
   int size_;
@@ -614,6 +618,7 @@ class RbspReader {
   int bit_ = 0;
   int zeros_ = 0;
   unsigned cur_ = 0;
+  int64_t bits_read_ = 0;
 };
 
 // The recovery_frame_cnt of the recovery point SEI message of an H.264 SEI NAL unit (without its
@@ -634,10 +639,15 @@ int RecoveryPointSei(const uint8_t *payload, int size) {
       return -1;
     if (type == kRecoveryPoint) {
       RbspReader message = r;
+      int64_t start = message.BitsRead();
       unsigned recovery_frame_cnt = message.Ue();
+      // recovery_frame_cnt, then exact_match_flag, broken_link_flag and changing_slice_group_idc
+      // (4 bits) must fit the payload: a shorter one (e.g. empty) is not a recovery point, rather
+      // than reading the next message or the trailing bits as recovery_frame_cnt
+      int64_t used = message.BitsRead() - start + 4;
+      bool fits = message.IsWithinBounds() && used <= 8 * static_cast<int64_t>(message_size);
       // at most MaxFrameNum - 1 (65535)
-      return message.IsWithinBounds() && recovery_frame_cnt < 65536 ?
-             static_cast<int>(recovery_frame_cnt) : -1;
+      return fits && recovery_frame_cnt < 65536 ? static_cast<int>(recovery_frame_cnt) : -1;
     }
     for (unsigned i = 0; i < message_size && r.IsWithinBounds(); i++)
       r.Byte();
@@ -649,17 +659,20 @@ int RecoveryPointSei(const uint8_t *payload, int size) {
   return -1;
 }
 
-// Skips a scaling_list() of an SPS or PPS
-void SkipScalingList(RbspReader &r, int size) {
+// Skips a scaling_list() of an SPS or PPS; false if it is malformed
+bool SkipScalingList(RbspReader &r, int size) {
   int last = 8, next = 8;
   for (int j = 0; j < size; j++) {
     if (next != 0) {
-      next = (last + r.Se() + 256) % 256;
-      if (!r.IsWithinBounds())
-        return;
+      int delta = r.Se();
+      // delta_scale is in [-128, 127]
+      if (!r.IsWithinBounds() || delta < -128 || delta > 127)
+        return false;
+      next = (last + delta + 256) % 256;
     }
     last = next == 0 ? last : next;
   }
+  return true;
 }
 
 }  // namespace
@@ -685,8 +698,8 @@ void H264ParameterSets::Read(const uint8_t *nal, int size) {
         r.Bit();  // qpprime_y_zero_transform_bypass_flag
         if (r.Bit()) {  // seq_scaling_matrix_present_flag
           for (int i = 0; i < (chroma_format_idc != 3 ? 8 : 12); i++) {
-            if (r.Bit())
-              SkipScalingList(r, i < 6 ? 16 : 64);
+            if (r.Bit() && !SkipScalingList(r, i < 6 ? 16 : 64))
+              return;
           }
         }
         break;
@@ -694,11 +707,11 @@ void H264ParameterSets::Read(const uint8_t *nal, int size) {
       default:
         break;
     }
-    unsigned log2_max_frame_num = r.Ue() + 4;
+    unsigned log2_max_frame_num_minus4 = r.Ue();
     unsigned poc_type = r.Ue();
-    unsigned log2_max_poc_lsb = 0;
+    unsigned log2_max_poc_lsb_minus4 = 0;
     if (poc_type == 0) {
-      log2_max_poc_lsb = r.Ue() + 4;
+      log2_max_poc_lsb_minus4 = r.Ue();
     } else if (poc_type == 1) {
       r.Bit();  // delta_pic_order_always_zero_flag
       r.Se();   // offset_for_non_ref_pic
@@ -712,12 +725,13 @@ void H264ParameterSets::Read(const uint8_t *nal, int size) {
     r.Ue();   // pic_width_in_mbs_minus1
     r.Ue();   // pic_height_in_map_units_minus1
     sps.frame_mbs_only = r.Bit();
-    if (!r.IsWithinBounds() || id > 31 || log2_max_frame_num > 16 || poc_type > 2 ||
-        log2_max_poc_lsb > 16)
+    // both log2 fields are 4..16; checked before adding 4, which could wrap
+    if (!r.IsWithinBounds() || id > 31 || log2_max_frame_num_minus4 > 12 || poc_type > 2 ||
+        log2_max_poc_lsb_minus4 > 12)
       return;
-    sps.log2_max_frame_num = log2_max_frame_num;
+    sps.log2_max_frame_num = log2_max_frame_num_minus4 + 4;
     sps.poc_type = poc_type;
-    sps.log2_max_poc_lsb = log2_max_poc_lsb;
+    sps.log2_max_poc_lsb = poc_type == 0 ? log2_max_poc_lsb_minus4 + 4 : 0;
     sps_[id] = sps;
   } else if (type == kH264Pps) {
     unsigned id = r.Ue();
@@ -814,7 +828,7 @@ PacketPicture ReadPacketPicture(const AVPacket &packet, AVCodecID codec_id, int 
   return picture;
 }
 
-bool DecodingStart(const PacketPicture &picture, AVCodecID codec_id, bool intra_start) {
+bool IsDecodingStart(const PacketPicture &picture, AVCodecID codec_id, bool intra_start) {
   if (codec_id == AV_CODEC_ID_HEVC)
     return IsHevcIrap(picture.nal_type);
   return picture.nal_type == kH264IdrSlice ||
@@ -835,11 +849,11 @@ void LeadingPictureFilter::Start(const PacketPicture &picture, AVCodecID codec_i
   }
 }
 
-bool LeadingPictureFilter::Skip(const PacketPicture &picture, AVCodecID codec_id,
-                                int64_t timestamp) {
-  if (!Active())
+bool LeadingPictureFilter::ShouldSkip(const PacketPicture &picture, AVCodecID codec_id,
+                                      int64_t timestamp) {
+  if (!IsActive())
     return false;
-  if (DecodingStart(picture, codec_id)) {
+  if (IsDecodingStart(picture, codec_id)) {
     // the pictures after it do not refer to the pictures before the start
     Reset();
     return false;
@@ -1124,7 +1138,7 @@ void RecordSeekLandings(AVFormatContext *ctx, int stream_id, AVPacket *packet_bu
  * @brief H.264 and HEVC: which packets a decoder that starts at the beginning of the stream
  * outputs, read in decoding order (see FramesDecoderBase::BuildIndex).
  *
- * The packets before the first picture that decoding can start from (see detail::DecodingStart)
+ * The packets before the first picture that decoding can start from (see detail::IsDecodingStart)
  * refer to pictures that are not in the stream (e.g. a capture that starts in the middle of a GOP),
  * and so do that picture's leading pictures (shown before it, decoded after it) other than the
  * RADL pictures of HEVC: the RASL pictures of HEVC, until the next IRAP picture, and in H.264 those
@@ -1158,13 +1172,13 @@ class StreamStart {
 
   /** @brief What the next packet, in decoding order, is. */
   Packet Next(const AVPacket &packet, const IndexEntry &entry) {
-    if (started_ && !skip_rasl_ && !leading_.Active())
+    if (started_ && !skip_rasl_ && !leading_.IsActive())
       return Packet::kIndexed;
     auto picture = detail::ReadPacketPicture(
         packet, codec_id_, nal_length_size_,
         codec_id_ == AV_CODEC_ID_H264 ? &parameter_sets_ : nullptr);
     if (!started_) {
-      if (!detail::DecodingStart(picture, codec_id_)) {
+      if (!detail::IsDecodingStart(picture, codec_id_)) {
         LOG_LINE << "Packet " << entry.decode_idx << " before the first picture that decoding "
                  << "can start from" << std::endl;
         HeldPacket held = {entry, packet.duration, packet.size > 0, picture};
@@ -1181,7 +1195,7 @@ class StreamStart {
       leading_.Start(picture, codec_id_, entry.pts);
       return Packet::kIndexed;
     }
-    if (leading_.Skip(picture, codec_id_, entry.pts)) {
+    if (leading_.ShouldSkip(picture, codec_id_, entry.pts)) {
       LOG_LINE << "Leading picture " << entry.decode_idx << " of the first picture, skipping"
                << std::endl;
       return Packet::kLeftOut;
@@ -1219,7 +1233,7 @@ class StreamStart {
     }
     for (size_t i = first; i < lead_in_.size(); i++) {
       const auto &p = lead_in_[i];
-      if (i > first && leading_.Skip(p.picture, codec_id_, p.entry.pts))
+      if (i > first && leading_.ShouldSkip(p.picture, codec_id_, p.entry.pts))
         left_out();
       else
         index(p);

@@ -2971,7 +2971,7 @@ bool DecodingStartsAt(AVCodecID codec, const std::vector<uint8_t> &data, int len
   AVPacket packet = {};
   packet.data = const_cast<uint8_t *>(data.data());  // only read
   packet.size = static_cast<int>(data.size());
-  return detail::DecodingStart(detail::ReadPacketPicture(packet, codec, length_size), codec,
+  return detail::IsDecodingStart(detail::ReadPacketPicture(packet, codec, length_size), codec,
                                intra_start);
 }
 
@@ -3029,7 +3029,7 @@ TEST(NalFramingTest, DecodingStart) {
     EXPECT_TRUE(DecodingStartsAt(AV_CODEC_ID_H264, recovery, length_size)) << "recovery point";
     // ...with recovery_frame_cnt 0 (the first ue(v) of the payload): with 1 (ue(v) "010"), the
     // pictures are right only from a later picture on (gradual decoding refresh), which is not a
-    // start yet (see detail::DecodingStart)
+    // start yet (see detail::IsDecodingStart)
     std::vector<uint8_t> later_sei = {0x06, 0x06, 0x01, 0x50, 0x80};
     std::vector<uint8_t> later_recovery;
     append(later_recovery, later_sei, static_cast<int>(later_sei.size()));
@@ -3043,6 +3043,21 @@ TEST(NalFramingTest, DecodingStart) {
     append(no_recovery, {0x41, 0xC0}, 50);  // a P slice
     EXPECT_FALSE(DecodingStartsAt(AV_CODEC_ID_H264, no_recovery, length_size))
         << "no recovery point: a message of type 6 only after an emulation prevention byte";
+    // ...nor a recovery point message too short for its syntax elements: an empty one
+    // (payloadSize 0), whose ue(v) would read the rbsp_trailing_bits as recovery_frame_cnt 0
+    std::vector<uint8_t> empty_sei = {0x06, 0x06, 0x00, 0x80};
+    std::vector<uint8_t> empty_recovery;
+    append(empty_recovery, empty_sei, static_cast<int>(empty_sei.size()));
+    append(empty_recovery, {0x01, 0xA0}, 50);  // a B slice
+    EXPECT_FALSE(DecodingStartsAt(AV_CODEC_ID_H264, empty_recovery, length_size))
+        << "empty recovery point";
+    // ...also before another message, whose payloadType (0x80) would be read the same way
+    std::vector<uint8_t> short_sei = {0x06, 0x06, 0x00, 0x80, 0x00, 0x80};
+    std::vector<uint8_t> short_recovery;
+    append(short_recovery, short_sei, static_cast<int>(short_sei.size()));
+    append(short_recovery, {0x01, 0xA0}, 50);  // a B slice
+    EXPECT_FALSE(DecodingStartsAt(AV_CODEC_ID_H264, short_recovery, length_size))
+        << "empty recovery point, then another message";
     // a slice header cut short, or with an Exp-Golomb code too long for 32 bits: first_mb_in_slice
     // with 32 leading zeros (and 32 more bits), then slice_type 7 (I), which is not to be read
     std::vector<uint8_t> long_code = {0x41, 0x00, 0x00, 0x00, 0x00, 0xFF,
@@ -3128,10 +3143,10 @@ TEST(NalFramingTest, ParameterSets) {
 
 // What the GPU decoder sends before a picture that the bitstream filter adds no parameter sets to
 TEST(NalFramingTest, ExtradataParameterSets) {
-  auto extradata_parameter_sets = [](AVCodecID codec, std::vector<uint8_t> extradata) {
+  auto extradata_parameter_sets = [](AVCodecID codec, const std::vector<uint8_t> &extradata) {
     AVCodecParameters par = {};
     par.codec_id = codec;
-    par.extradata = extradata.data();
+    par.extradata = const_cast<uint8_t *>(extradata.data());  // only read
     par.extradata_size = static_cast<int>(extradata.size());
     return detail::ExtradataParameterSets(par);
   };
@@ -3444,6 +3459,57 @@ TEST(H264SliceHeaderTest, PocTypes1And2) {
   }
 }
 
+// An SPS with values out of their ranges is not stored (and does not overflow while it is read)
+TEST(H264SliceHeaderTest, MalformedSps) {
+  // log2_max_frame_num_minus4 and log2_max_pic_order_cnt_lsb_minus4 are at most 12: here
+  // 2^32 - 2, which would be 2 after adding 4
+  for (bool poc_lsb : {false, true}) {
+    SpsParams sps;
+    (poc_lsb ? sps.log2_max_poc_lsb : sps.log2_max_frame_num) = 2;
+    detail::H264ParameterSets ps;
+    ReadPicture({Sps(sps), Pps(0, 0)}, ps);
+    EXPECT_EQ(ps.SpsOfPps(0), nullptr) << (poc_lsb ? "log2_max_poc_lsb" : "log2_max_frame_num");
+  }
+
+  // A high profile SPS with the first (4x4) scaling list of these delta_scale values, then
+  // everything else valid
+  auto with_scaling_list = [](const std::vector<unsigned> &codes) {
+    NalWriter w(0x67);
+    w.U(8, 100).U(8, 0).U(8, 40).Ue(0);  // profile_idc 100, seq_parameter_set_id 0
+    w.Ue(1).Ue(0).Ue(0).U(1, 0).U(1, 1);  // 4:2:0, bit depths, seq_scaling_matrix_present_flag
+    w.U(1, 1);  // seq_scaling_list_present_flag[0]
+    for (unsigned code : codes)
+      w.Ue(code);  // delta_scale, as the ue(v) code of its se(v)
+    for (int i = 1; i < 8; i++)
+      w.U(1, 0);
+    w.Ue(0).Ue(0).Ue(0);  // log2_max_frame_num 4, pic_order_cnt_type 0, log2_max_poc_lsb 4
+    w.Ue(4).U(1, 0).Ue(79).Ue(44).U(1, 1);
+    w.U(1, 1).U(1, 0).U(1, 0);
+    return w.AnnexB();
+  };
+  auto se = [](int value) { return value > 0 ? 2u * value - 1 : 2u * -value; };
+  auto list = [&](std::vector<unsigned> codes) {  // filled up to 16 entries with delta_scale 0
+    codes.resize(16, se(0));
+    return codes;
+  };
+  struct Case {
+    std::vector<unsigned> codes;
+    bool valid;
+    const char *what;
+  };
+  for (auto &c : std::vector<Case>{
+           {list({se(127), se(-128)}), true, "delta_scale 127 and -128"},
+           {{se(-8)}, true, "nextScale 0 (the default list): no more delta_scale"},
+           {list({se(128)}), false, "delta_scale 128"},
+           {list({se(-129)}), false, "delta_scale -129"},
+           {list({4294967293u}), false, "delta_scale 2^31 - 1"},
+           {list({4294967294u, 4294967294u}), false, "delta_scale -(2^31 - 1), twice"}}) {
+    detail::H264ParameterSets ps;
+    ReadPicture({with_scaling_list(c.codes), Pps(0, 0)}, ps);
+    EXPECT_EQ(ps.SpsOfPps(0) != nullptr, c.valid) << c.what;
+  }
+}
+
 // A slice refers to its PPS, and that to its SPS, by id; a later set replaces one with its id
 TEST(H264SliceHeaderTest, SeveralParameterSets) {
   SpsParams sps0, sps3;
@@ -3516,35 +3582,36 @@ TEST(LeadingPictureFilterTest, LeadingPictures) {
   auto h264 = AV_CODEC_ID_H264;
   detail::LeadingPictureFilter by_timestamp;
   by_timestamp.Start(picture(1, -1, 0), h264, 100);  // a recovery point
-  EXPECT_TRUE(by_timestamp.Active());
-  EXPECT_TRUE(by_timestamp.Skip(picture(1), h264, 90));
-  EXPECT_FALSE(by_timestamp.Skip(picture(1), h264, 110));
-  EXPECT_TRUE(by_timestamp.Skip(picture(1), h264, 95));  // until the next start
-  EXPECT_FALSE(by_timestamp.Skip(picture(1), h264, AV_NOPTS_VALUE));
-  EXPECT_FALSE(by_timestamp.Skip(picture(5), h264, 0));  // an IDR picture: wrapped around
-  EXPECT_FALSE(by_timestamp.Active());
-  EXPECT_FALSE(by_timestamp.Skip(picture(1), h264, 10));
+  EXPECT_TRUE(by_timestamp.IsActive());
+  EXPECT_TRUE(by_timestamp.ShouldSkip(picture(1), h264, 90));
+  EXPECT_FALSE(by_timestamp.ShouldSkip(picture(1), h264, 110));
+  EXPECT_TRUE(by_timestamp.ShouldSkip(picture(1), h264, 95));  // until the next start
+  EXPECT_FALSE(by_timestamp.ShouldSkip(picture(1), h264, AV_NOPTS_VALUE));
+  EXPECT_FALSE(by_timestamp.ShouldSkip(picture(5), h264, 0));  // an IDR picture: wrapped around
+  EXPECT_FALSE(by_timestamp.IsActive());
+  EXPECT_FALSE(by_timestamp.ShouldSkip(picture(1), h264, 10));
   // not at an IDR picture, nor in HEVC
   by_timestamp.Start(picture(5), h264, 100);
-  EXPECT_FALSE(by_timestamp.Active());
+  EXPECT_FALSE(by_timestamp.IsActive());
   by_timestamp.Start(picture(21), AV_CODEC_ID_HEVC, 100);
-  EXPECT_FALSE(by_timestamp.Active());
+  EXPECT_FALSE(by_timestamp.IsActive());
 
   detail::LeadingPictureFilter by_poc(true);
   by_poc.Start(picture(1, 8, 0), h264, 0);
-  EXPECT_TRUE(by_poc.Skip(picture(1, 4), h264, 1));
-  EXPECT_TRUE(by_poc.Skip(picture(1, 6), h264, 2));
-  EXPECT_FALSE(by_poc.Skip(picture(1), h264, 3));  // unknown
-  EXPECT_FALSE(by_poc.Skip(picture(1, 12), h264, 4));  // after the start: no more leading ones
-  EXPECT_FALSE(by_poc.Active());
-  EXPECT_FALSE(by_poc.Skip(picture(1, 4), h264, 5));
+  EXPECT_TRUE(by_poc.ShouldSkip(picture(1, 4), h264, 1));
+  EXPECT_TRUE(by_poc.ShouldSkip(picture(1, 6), h264, 2));
+  EXPECT_FALSE(by_poc.ShouldSkip(picture(1), h264, 3));  // unknown
+  // after the start: no more leading ones
+  EXPECT_FALSE(by_poc.ShouldSkip(picture(1, 12), h264, 4));
+  EXPECT_FALSE(by_poc.IsActive());
+  EXPECT_FALSE(by_poc.ShouldSkip(picture(1, 4), h264, 5));
   // the next start resets the order
   by_poc.Start(picture(1, 8, 0), h264, 0);
-  EXPECT_FALSE(by_poc.Skip(picture(5, 0), h264, 1));
-  EXPECT_FALSE(by_poc.Skip(picture(1, 4), h264, 2));
+  EXPECT_FALSE(by_poc.ShouldSkip(picture(5, 0), h264, 1));
+  EXPECT_FALSE(by_poc.ShouldSkip(picture(1, 4), h264, 2));
   // without pic_order_cnt_lsb (pic_order_cnt_type 1 or 2): unknown
   by_poc.Start(picture(1, -1, 0), h264, 0);
-  EXPECT_FALSE(by_poc.Active());
+  EXPECT_FALSE(by_poc.IsActive());
 }
 
 // Which way pic_order_cnt_lsb goes (H.264 8.2.1.1): half the range is after
