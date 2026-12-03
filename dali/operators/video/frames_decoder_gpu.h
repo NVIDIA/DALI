@@ -577,7 +577,7 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   // Sends the parameter sets of a packet that is not decoded (packet_, see SendFrameToParser)
   void SendParameterSets();
   // Sends parameter sets (Annex B) to the parser
-  void ParseParameterSets(std::vector<uint8_t> parameter_sets);
+  void ParseParameterSets(const std::vector<uint8_t> &parameter_sets);
 
   bool ReadNextFrameWithoutIndex(uint8_t *data);
 

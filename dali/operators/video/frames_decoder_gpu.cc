@@ -1216,7 +1216,7 @@ void FramesDecoderGpu::SendParameterSets() {
   ParseParameterSets(detail::ParameterSets(*packet_, codec_params_->codec_id, nal_length_size_));
 }
 
-void FramesDecoderGpu::ParseParameterSets(std::vector<uint8_t> parameter_sets) {
+void FramesDecoderGpu::ParseParameterSets(const std::vector<uint8_t> &parameter_sets) {
   if (parameter_sets.empty())
     return;
   // In Annex B already, and without a picture: no label, and no decode callback
