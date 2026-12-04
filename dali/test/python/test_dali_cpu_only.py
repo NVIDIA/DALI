@@ -1,4 +1,4 @@
-# Copyright (c) 2020-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -852,6 +852,17 @@ def test_video_reader():
     )
 
 
+def test_video_reader_resize():
+    check_no_input(
+        fn.experimental.readers.video_resize,
+        filenames=video_files,
+        labels=[0, 1],
+        sequence_length=10,
+        resize_x=64,
+        resize_y=48,
+    )
+
+
 def test_copy_cpu():
     check_single_input(fn.copy)
 
@@ -1548,6 +1559,7 @@ tested_methods = [
     "readers.numpy",
     "readers.webdataset",
     "experimental.readers.video",
+    "experimental.readers.video_resize",
     "coin_flip",
     "uniform",
     "random.uniform",
