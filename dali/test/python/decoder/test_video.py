@@ -1222,6 +1222,131 @@ def test_incompatible_args(device):
             pipe.build()
 
 
+@cartesian_params(
+    ("cpu", "mixed"),
+    (
+        # stride=0 used to divide by zero (SIGFPE), with or without the other arguments
+        (dict(stride=0), "stride must be greater than 0, got 0"),
+        (dict(stride=0, end_frame=10), "stride must be greater than 0, got 0"),
+        (dict(stride=0, sequence_length=3), "stride must be greater than 0, got 0"),
+        # a negative stride gave a negative shape or, padded, wrote past the output buffer
+        (dict(stride=-1), "stride must be greater than 0, got -1"),
+        (dict(stride=-1, sequence_length=3), "stride must be greater than 0, got -1"),
+        # a negative start_frame is padded, so it needs a pad_mode
+        (
+            dict(start_frame=-1, pad_mode="none"),
+            "start_frame must not be negative when pad_mode is 'none', got -1",
+        ),
+        (
+            dict(start_frame=-5, sequence_length=3, pad_mode="none"),
+            "start_frame must not be negative when pad_mode is 'none', got -5",
+        ),
+        (
+            dict(start_frame=-2, end_frame=5, pad_mode="none"),
+            "start_frame must not be negative when pad_mode is 'none', got -2",
+        ),
+        (dict(sequence_length=0), "sequence_length must be at least 1, got 0"),
+        (dict(sequence_length=-2), "sequence_length must be at least 1, got -2"),
+        (dict(end_frame=-1), "end_frame must not be negative, got -1"),
+        (dict(frames=[0, -1, 2]), "frames must not contain negative indices, got -1"),
+    ),
+)
+def test_invalid_frame_selection_args(device, args_and_error):
+    skip_if_m60()
+    args, error = args_and_error
+    encoded = np.fromfile(cfr_files[0], dtype=np.uint8)
+
+    @pipeline_def(batch_size=1, num_threads=2, device_id=0)
+    def pipeline():
+        data = fn.external_source(source=lambda: [encoded], device="cpu")
+        return fn.experimental.decoders.video(data, device=device, **args)
+
+    pipe = pipeline()
+    with assert_raises(RuntimeError, glob=f"*{error}*"):
+        pipe.run()
+
+
+@params("cpu", "mixed")
+def test_invalid_per_sample_stride(device):
+    """The arguments are checked per sample: only the second sample is invalid"""
+    skip_if_m60()
+    encoded = np.fromfile(cfr_files[0], dtype=np.uint8)
+
+    @pipeline_def(batch_size=2, num_threads=2, device_id=0)
+    def pipeline():
+        data = fn.external_source(source=lambda: [encoded, encoded], device="cpu")
+        stride = fn.external_source(
+            source=lambda: [np.array(2, dtype=np.int32), np.array(0, dtype=np.int32)]
+        )
+        return fn.experimental.decoders.video(data, device=device, stride=stride)
+
+    pipe = pipeline()
+    with assert_raises(RuntimeError, glob="*stride must be greater than 0, got 0 for sample #1*"):
+        pipe.run()
+
+
+def padded_frame_index(idx, num_frames, pad_mode):
+    """The frame of the video that a padded index gives, or -1 for a constant frame"""
+    if 0 <= idx < num_frames:
+        return idx
+    if pad_mode == "constant":
+        return -1
+    if pad_mode == "edge":
+        return min(max(idx, 0), num_frames - 1)
+    if pad_mode == "reflect":
+        return idx_reflect_101(idx, 0, num_frames)
+    assert pad_mode == "symmetric"
+    return idx_reflect_1001(idx, 0, num_frames)
+
+
+@cartesian_params(
+    ("cpu", "mixed"),
+    ("constant", "edge", "reflect", "symmetric"),
+    (
+        dict(start_frame=-2, sequence_length=5),
+        dict(start_frame=-3, sequence_length=4, stride=2),
+        dict(start_frame=-2, end_frame=3),
+        dict(start_frame=-2, end_frame=0),
+        dict(start_frame=-2),
+        dict(start_frame=-5, stride=3),
+    ),
+)
+def test_negative_start_frame(device, pad_mode, args):
+    """A negative start_frame pads the frames before the start of the video, as pad_mode says"""
+    skip_if_m60()
+    encoded = np.fromfile(cfr_files[0], dtype=np.uint8)
+    fill_value = 7
+
+    @pipeline_def(batch_size=1, num_threads=2, device_id=0)
+    def pipeline():
+        data = fn.external_source(source=lambda: [encoded], device="cpu")
+        full = fn.experimental.decoders.video(data, device=device)
+        padded = fn.experimental.decoders.video(
+            data, device=device, pad_mode=pad_mode, fill_value=fill_value, **args
+        )
+        return full, padded
+
+    pipe = pipeline()
+    full, padded = (np.array(o.as_cpu()[0]) for o in pipe.run())
+    num_frames = full.shape[0]
+    start = args["start_frame"]
+    stride = args.get("stride", 1)
+    if "sequence_length" in args:
+        length = args["sequence_length"]
+    else:
+        end = args.get("end_frame", num_frames)
+        length = (end - start + stride - 1) // stride
+    frames = [padded_frame_index(start + i * stride, num_frames, pad_mode) for i in range(length)]
+    assert padded.shape == (length,) + full.shape[1:], padded.shape
+    for i, f in enumerate(frames):
+        if f < 0:
+            assert np.all(padded[i] == fill_value), f"frame {i} is not filled with {fill_value}"
+        else:
+            np.testing.assert_array_equal(
+                padded[i], full[f], err_msg=f"frame {i} (video frame {f})"
+            )
+
+
 @params("cpu", "mixed")
 def test_multichannel_fill_value(device):
     skip_if_m60()

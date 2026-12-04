@@ -151,7 +151,12 @@ This argument cannot be used together with ``start_frame``, ``sequence_length``,
         nullptr, true)
     .AddOptionalArg<int>(
         "start_frame",
-        R"code(Index of the first frame to extract from each video. Cannot be used together with ``frames`` argument.)code",
+        R"code(Index of the first frame to extract from each video. Cannot be used together with ``frames`` argument.
+
+It can be negative only if ``pad_mode`` is not ``'none'``: the frames before the start of the
+video are then padded according to ``pad_mode``. For example, ``start_frame=-2`` and
+``sequence_length=5`` with ``pad_mode='constant'`` give 2 frames filled with ``fill_value``
+followed by frames 0, 1 and 2.)code",
         nullptr, true)
     .AddOptionalArg<int>(
         "stride",

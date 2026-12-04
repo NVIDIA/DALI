@@ -117,6 +117,45 @@ class DLL_PUBLIC VideoDecoderBase : public Operator<Backend> {
       end_frame_.Acquire(spec_, ws, batch_size);
     if (frames_.HasValue())
       frames_.Acquire(spec_, ws, batch_size);
+    for (int s = 0; s < batch_size; s++)
+      ValidateArguments(s);
+  }
+
+  /**
+   * @brief Rejects frame selection arguments that would make the output shape or the frame
+   *        indices meaningless (e.g. a division by a zero stride, or a negative sequence length)
+   */
+  void ValidateArguments(int sample_idx) const {
+    if (stride_.HasValue()) {
+      int stride = stride_[sample_idx].data[0];
+      DALI_ENFORCE(stride >= 1, make_string("stride must be greater than 0, got ", stride,
+                                            " for sample #", sample_idx, "."));
+    }
+    if (start_frame_.HasValue()) {
+      // A negative start frame pads the frames before the start of the video, as pad_mode says
+      int start = start_frame_[sample_idx].data[0];
+      DALI_ENFORCE(start >= 0 || boundary_type_ != boundary::BoundaryType::ISOLATED,
+                   make_string("start_frame must not be negative when pad_mode is 'none', got ",
+                               start, " for sample #", sample_idx, "."));
+    }
+    if (sequence_length_.HasValue()) {
+      int seq_len = sequence_length_[sample_idx].data[0];
+      DALI_ENFORCE(seq_len >= 1, make_string("sequence_length must be at least 1, got ", seq_len,
+                                             " for sample #", sample_idx, "."));
+    }
+    if (end_frame_.HasValue()) {
+      int end = end_frame_[sample_idx].data[0];
+      DALI_ENFORCE(end >= 0, make_string("end_frame must not be negative, got ", end,
+                                         " for sample #", sample_idx, "."));
+    }
+    if (frames_.HasValue()) {
+      const auto &frames = frames_[sample_idx];
+      for (int i = 0; i < frames.shape[0]; i++) {
+        DALI_ENFORCE(frames.data[i] >= 0,
+                     make_string("frames must not contain negative indices, got ", frames.data[i],
+                                 " at position ", i, " for sample #", sample_idx, "."));
+      }
+    }
   }
 
   /**
