@@ -44,6 +44,10 @@
 #include "dali/core/small_vector.h"
 #include "dali/core/span.h"
 
+#include "dali/kernels/imgproc/resample/params.h"
+#include "dali/operators/image/resize/resampling_attr.h"
+#include "dali/operators/image/resize/resize_attr.h"
+#include "dali/operators/image/resize/resize_base.h"
 #include "dali/operators/reader/reader_op.h"
 #include "dali/operators/video/frames_decoder_base.h"
 #include "dali/operators/video/frames_decoder_cpu.h"
@@ -689,6 +693,15 @@ static bool HasLabelsOutput(const OpSpec &spec) {
          spec.HasArgument("file_root");
 }
 
+// The outputs: video, [labels], [frame_num], [timestamps]
+static int VideoReaderNumOutputs(const OpSpec &spec) {
+  bool has_labels = HasLabelsOutput(spec);
+  bool has_frame_num =
+      ParseFrameNumPolicy(spec.GetArgument<std::string>("enable_frame_num")) !=
+      FrameNumPolicy::None;
+  return 1 + has_labels + has_frame_num + spec.GetArgument<bool>("enable_timestamps");
+}
+
 template <typename Backend>
 class VideoReaderDecoder
     : public DataReader<Backend, VideoSample<Backend>, VideoSample<Backend>, true> {
@@ -775,12 +788,7 @@ class VideoReaderDecoder
     Base::SetupImpl(output_desc, ws);
     output_desc.reserve(4);
     int batch_size = GetCurrBatchSize();
-    TensorListShape<4> video_shape(batch_size);
-    for (int sample_id = 0; sample_id < batch_size; ++sample_id) {
-      auto &sample = GetSample(sample_id);
-      video_shape.set_tensor_shape(sample_id, sample.data_.shape());
-    }
-    output_desc.push_back({video_shape, DALI_UINT8});
+    output_desc.push_back(VideoOutputDesc(ws));
 
     if (has_labels_) {
       TensorListShape<1> label_shape = uniform_list_shape<1>(batch_size, {1});
@@ -838,15 +846,7 @@ class VideoReaderDecoder
   }
 
   void RunImpl(Workspace &ws) override {
-    auto &video_output = ws.Output<Backend>(0);
-    int batch_size = GetCurrBatchSize();
-
-    video_output.SetLayout("FHWC");
-    AccessOrder order = std::is_same_v<Backend, GPUBackend> ? ws.stream() : AccessOrder::host();
-    for (int sample_id = 0; sample_id < batch_size; ++sample_id) {
-      auto &sample = GetSample(sample_id);
-      video_output.CopySample(sample_id, sample.data_, order);
-    }
+    OutputVideo(ws);
 
     // Copy optional metadata outputs
     int out_index = 1;
@@ -896,6 +896,42 @@ class VideoReaderDecoder
     if (this->IsCheckpointingEnabled())
       this->SaveLoaderSnapshot(batch->snapshot);
     LOG_LINE << "Prefetch done" << std::endl;
+  }
+
+ protected:
+  /**
+   * @brief The shape and type of the video output (0) for the current batch: those of the decoded
+   *        samples (FHWC, uint8).
+   *
+   * Overridden by the readers that process the decoded samples before they are output.
+   */
+  virtual OutputDesc VideoOutputDesc(const Workspace &ws) {
+    int batch_size = GetCurrBatchSize();
+    TensorListShape<4> video_shape(batch_size);
+    for (int sample_id = 0; sample_id < batch_size; ++sample_id) {
+      auto &sample = GetSample(sample_id);
+      video_shape.set_tensor_shape(sample_id, sample.data_.shape());
+    }
+    return {video_shape, DALI_UINT8};
+  }
+
+  /**
+   * @brief Writes the decoded samples of the current batch to the video output (0), on the
+   *        workspace stream for the GPU backend.
+   *
+   * The samples are decoded by then: the lanes wait for their streams before a batch is published.
+   * Overridden together with VideoOutputDesc.
+   */
+  virtual void OutputVideo(Workspace &ws) {
+    auto &video_output = ws.Output<Backend>(0);
+    int batch_size = GetCurrBatchSize();
+
+    video_output.SetLayout("FHWC");
+    AccessOrder order = std::is_same_v<Backend, GPUBackend> ? ws.stream() : AccessOrder::host();
+    for (int sample_id = 0; sample_id < batch_size; ++sample_id) {
+      auto &sample = GetSample(sample_id);
+      video_output.CopySample(sample_id, sample.data_, order);
+    }
   }
 
  private:
@@ -1645,13 +1681,7 @@ The outputs of the operator are: video, [labels], [frame_num], [timestamps].
 * ``timestamps``: Time in seconds of each frame in the sequence. Only available when ``enable_timestamps=True``.
 )code")
     .NumInput(0)
-    .OutputFn([](const OpSpec &spec) {
-      bool has_labels = HasLabelsOutput(spec);
-      bool has_frame_num =
-          ParseFrameNumPolicy(spec.GetArgument<std::string>("enable_frame_num")) !=
-          FrameNumPolicy::None;
-      return 1 + has_labels + has_frame_num + spec.GetArgument<bool>("enable_timestamps");
-    })
+    .OutputFn(VideoReaderNumOutputs)
     .AddOptionalArg("filenames",
                     R"code(Absolute paths to the video files to load.
 
@@ -1806,5 +1836,122 @@ the stream (usually limited range); RGB output is full range.)",
 
 DALI_REGISTER_OPERATOR(experimental__readers__Video, VideoReaderDecoder<CPUBackend>, CPU);
 DALI_REGISTER_OPERATOR(experimental__readers__Video, VideoReaderDecoder<GPUBackend>, GPU);
+
+
+/**
+ * @brief The video reader with a resize (experimental.readers.video_resize).
+ *
+ * It resizes the decoded samples of a batch straight into the video output, as the resize operator
+ * does with a batch of FHWC sequences (with the same parameters and kernels, so the output is the
+ * same), instead of copying them there. The other outputs are those of the video reader.
+ */
+template <typename Backend>
+class VideoReaderResize : public VideoReaderDecoder<Backend>, protected ResizeBase<Backend> {
+ public:
+  using Reader = VideoReaderDecoder<Backend>;
+  using Reader::GetCurrBatchSize;
+  using Reader::GetSample;
+
+  explicit VideoReaderResize(const OpSpec &spec) : Reader(spec), ResizeBase<Backend>(spec) {
+    if constexpr (std::is_same_v<Backend, GPUBackend>) {
+      this->InitializeGPU(spec.GetArgument<int>("minibatch_size"),
+                          spec.GetArgument<int64_t>("temp_buffer_hint"));
+    } else {
+      this->InitializeCPU(spec.GetArgument<int>("num_threads"));
+    }
+  }
+
+ protected:
+  OutputDesc VideoOutputDesc(const Workspace &ws) override {
+    OutputDesc decoded = Reader::VideoOutputDesc(ws);
+    const OpSpec &spec = this->spec_;
+    int batch_size = decoded.shape.num_samples();
+    resize_attr_.PrepareResizeParams(spec, ws, decoded.shape, "FHWC");
+    int spatial_ndim = resize_attr_.spatial_ndim_;
+    int first_spatial_dim = resize_attr_.first_spatial_dim_;
+    resample_params_.resize(batch_size * spatial_ndim);
+    resampling_attr_.PrepareFilterParams(spec, ws, batch_size);
+    resampling_attr_.GetResamplingParams(make_span(resample_params_),
+                                         make_cspan(resize_attr_.params_));
+
+    OutputDesc resized;
+    resized.type = resampling_attr_.GetOutputType(decoded.type);
+    this->SetupResize(resized.shape, resized.type, decoded.shape, decoded.type,
+                      make_cspan(resample_params_), spatial_ndim, first_spatial_dim);
+    return resized;
+  }
+
+  void OutputVideo(Workspace &ws) override {
+    auto &video_output = ws.Output<Backend>(0);
+    int batch_size = GetCurrBatchSize();
+    video_output.SetLayout("FHWC");
+    if (batch_size == 0)
+      return;
+
+    // The decoded samples as a batch, without a copy: the batch shares their buffers and, as a
+    // copy would, waits for their order. The samples are kept until the work queued on the
+    // workspace stream is done, as for a copy.
+    AccessOrder order = std::is_same_v<Backend, GPUBackend> ? ws.stream() : AccessOrder::host();
+    const auto &first = GetSample(0).data_;
+    TensorList<Backend> decoded;
+    decoded.set_order(order);
+    decoded.set_pinned(first.is_pinned());
+    decoded.set_device_id(first.device_id());
+    decoded.SetSize(batch_size);
+    decoded.set_sample_dim(first.ndim());
+    decoded.set_type(first.type());
+    decoded.SetLayout("FHWC");
+    for (int sample_id = 0; sample_id < batch_size; ++sample_id)
+      decoded.SetSample(sample_id, GetSample(sample_id).data_);
+
+    this->RunResize(ws, video_output, decoded);
+    // the metadata (source info) of the decoded samples, as a copy would set it
+    for (int sample_id = 0; sample_id < batch_size; ++sample_id)
+      video_output.SetMeta(sample_id, GetSample(sample_id).data_.GetMeta());
+  }
+
+ private:
+  ResizeAttr resize_attr_;
+  ResamplingFilterAttr resampling_attr_;
+  std::vector<kernels::ResamplingParams> resample_params_;
+};
+
+DALI_SCHEMA(experimental__readers__VideoResize)
+    .DocStr(R"code(Loads, decodes and resizes video files.
+
+This is the ``experimental.readers.video`` reader with a built-in resize: its output is the same as
+that of ``experimental.readers.video`` followed by ``resize`` with the same resize arguments (on the
+same backend), but the decoded sequences are resized straight into the output, without being
+copied there first. The resize arguments are those of ``resize``, and apply to every frame of a
+sequence. It replaces the legacy ``readers.video_resize``.
+
+See ``experimental.readers.video`` for the supported containers and codecs, the reading arguments
+and the outputs: video, [labels], [frame_num], [timestamps]. The ``video`` output has the shape
+``(F, H, W, C)``, with ``H`` and ``W`` being the resized frame size. Its type is ``uint8``, unless
+`dtype` is set to ``float``.
+
+When moving from ``readers.video_resize``, the resize arguments stay the same, and the reading
+arguments are those of ``experimental.readers.video`` (see its notes on the legacy
+``readers.video``). Specific to this operator: `dtype` sets the type of the resized output, whose
+values are never normalized. The legacy ``dtype=types.FLOAT`` gives the same range of values here,
+[0, 255], but the values match only up to the rounding of the decoded frames to 8 bits: they are
+rounded and clamped to [0, 255] before the resize, which the legacy reader did not do.
+``normalized=True`` together with ``dtype=types.FLOAT`` is replaced by multiplying the output by
+``1 / 255``; with a ``uint8`` output, ``normalized`` had no effect.
+)code")
+    .NumInput(0)
+    .OutputFn(VideoReaderNumOutputs)
+    .AddParent("experimental__readers__Video")
+    .AddParent("ResizeAttr")
+    .AddParent("ResamplingFilterAttr")
+    .OutputDType(0, [](const OpSpec &spec) -> std::optional<DALIDataType> {
+      DALIDataType dtype;
+      if (spec.TryGetArgument(dtype, "dtype") && dtype != DALI_NO_TYPE)
+        return dtype;
+      return DALI_UINT8;
+    });
+
+DALI_REGISTER_OPERATOR(experimental__readers__VideoResize, VideoReaderResize<CPUBackend>, CPU);
+DALI_REGISTER_OPERATOR(experimental__readers__VideoResize, VideoReaderResize<GPUBackend>, GPU);
 
 }  // namespace dali
