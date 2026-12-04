@@ -1140,6 +1140,13 @@ class VideoReaderDecoder
     // CPU: the lanes' threads do not use the GPU (DeviceGuard does nothing)
     lane_device_id_ = std::is_same_v<Backend, GPUBackend> ? spec.GetArgument<int>("device_id")
                                                           : CPU_ONLY_DEVICE_ID;
+    // CPU with automatic num_decoders: the threads the lanes leave idle decode frames ahead
+    // (libavcodec frame threads), at most kMaxCodecThreads per decoder
+    constexpr int kMaxCodecThreads = 2;
+    if (spec.GetArgument<int>("num_decoders") == 0)
+      codec_threads_ = std::clamp(spec.GetArgument<int>("num_threads") /
+                                      static_cast<int>(lanes_.size()),
+                                  1, kMaxCodecThreads);
     for (auto &lane : lanes_) {
       lane.constant_frame.set_pinned(std::is_same_v<Backend, GPUBackend>);
       if (use_streams_)
@@ -1501,7 +1508,7 @@ class VideoReaderDecoder
       lane.decoder.reset();  // first: its frame buffers are freed before the new ones
       lane.failed = false;
       if constexpr (std::is_same_v<Backend, CPUBackend>) {
-        lane.decoder = std::make_unique<FramesDecoderImpl>(filename, image_type_);
+        lane.decoder = std::make_unique<FramesDecoderImpl>(filename, image_type_, codec_threads_);
       } else {
         lane.decoder = std::make_unique<FramesDecoderImpl>(filename, lane.stream, image_type_);
       }
@@ -1567,6 +1574,7 @@ class VideoReaderDecoder
   bool strict_plans_ = false;  // see CheckPlan
 
   bool use_streams_ = false;  // GPU: a stream per lane (false: the default stream, old drivers)
+  int codec_threads_ = 1;  // CPU: the threads each lane's decoder decodes with (see InitLanes)
   std::vector<DecodeLane> lanes_;
   int lane_device_id_ = CPU_ONLY_DEVICE_ID;  // the device of the lanes' threads
   bool lanes_started_ = false;
@@ -1780,7 +1788,8 @@ decoder has its own frame buffers, so the memory used grows with the number of d
 CPU, the decoders run on the reader's own threads (one per decoder), alongside the
 ``num_threads`` threads that run the pipeline's other CPU operators, and each keeps its frame
 buffers in host memory: with a large ``num_threads``, set ``num_decoders`` to limit the threads and
-the memory the reader uses.)code",
+the memory the reader uses. With ``num_decoders=0`` and fewer decoders than ``num_threads``, each
+decoder also decodes frames ahead on up to 2 threads.)code",
                     0)
     .AddOptionalArg("image_type", R"(The color space of the output frames (RGB or YCbCr).
 

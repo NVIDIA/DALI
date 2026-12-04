@@ -2288,7 +2288,9 @@ def test_reader_output_independent_of_num_lanes(device, case):
 
 
 # One sample per batch: up to prefetch_queue_depth + 1 lanes take the samples of the batches
-# decoded ahead, opening a decoder at a keyframe or continuing one from an earlier batch
+# decoded ahead, opening a decoder at a keyframe or continuing one from an earlier batch; on the
+# CPU, automatic num_decoders also gives the lanes the idle threads as libavcodec frame threads
+# (2 at reader_depth=1)
 @cartesian_params(["cpu", "gpu"], (0, 1, 3), (1, 3))
 def test_reader_batch_size_1_output_independent_of_num_lanes(device, case, reader_depth):
     skip_if_m60()
@@ -2296,7 +2298,7 @@ def test_reader_batch_size_1_output_independent_of_num_lanes(device, case, reade
         device,
         dict(_lanes_reader_cases[case], prefetch_queue_depth=reader_depth),
         batch_size=1,
-        num_lanes=4,
+        num_lanes=0 if device == "cpu" else 4,
     )
 
 
