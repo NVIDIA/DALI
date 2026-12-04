@@ -575,8 +575,8 @@ std::optional<DecodableStart> FindDecodableStart(AVCodecID codec_id,
                                                  span<const StartPacket> packets,
                                                  bool decode_order_timestamps) {
   int n = static_cast<int>(packets.size());
-  DecodableStart start;
   if (codec_id == AV_CODEC_ID_HEVC) {
+    DecodableStart start;
     int first = 0;
     while (first < n && !IsHevcIrap(packets[first].nal_type))
       first++;
@@ -594,33 +594,51 @@ std::optional<DecodableStart> FindDecodableStart(AVCodecID codec_id,
     return start;
   }
   assert(codec_id == AV_CODEC_ID_H264);
-  auto is_start = [&](const StartPacket &p) {
-    return p.nal_type == kH264IdrSlice || (!decode_order_timestamps && p.random_access);
-  };
-  int first = 0;
-  while (first < n && !is_start(packets[first]))
-    first++;
-  if (first == n) {
-    // No picture that a decoder starts from: a decoder that starts at any I-picture (as NVDEC
-    // does) outputs the pictures from the first one
-    first = 0;
-    while (first < n && !(packets[first].intra && !decode_order_timestamps))
+  // idr_only: only IDR pictures are starts, which have no leading pictures
+  auto find = [&](bool idr_only) -> std::optional<DecodableStart> {
+    auto is_start = [&](const StartPacket &p) {
+      return p.nal_type == kH264IdrSlice || (!idr_only && p.random_access);
+    };
+    int first = 0;
+    while (first < n && !is_start(packets[first]))
       first++;
-    if (first == n)
-      return std::nullopt;
-  }
-  start.first = first;
-  for (int i = 0; i < first; i++)
-    start.left_out.push_back(i);
-  if (packets[first].nal_type != kH264IdrSlice) {
-    // The pictures after it that are shown before it (an IDR picture has none) refer to pictures
-    // before it, until the next start
-    for (int i = first + 1; i < n && !is_start(packets[i]); i++) {
-      if (packets[i].pts < packets[first].pts)
-        start.left_out.push_back(i);
+    if (first == n) {
+      // No picture that a decoder starts from: a decoder that starts at any I-picture (as NVDEC
+      // does) outputs the pictures from the first one
+      first = 0;
+      while (first < n && !(packets[first].intra && !idr_only))
+        first++;
+      if (first == n)
+        return std::nullopt;
     }
-  }
-  return start;
+    DecodableStart start;
+    start.first = first;
+    for (int i = 0; i < first; i++)
+      start.left_out.push_back(i);
+    const StartPacket &s = packets[first];
+    if (s.nal_type != kH264IdrSlice) {
+      // The pictures after it that are shown before it (an IDR picture has none) refer to
+      // pictures before it, until the next start
+      for (int i = first + 1; i < n && !is_start(packets[i]); i++) {
+        const StartPacket &p = packets[i];
+        if (decode_order_timestamps) {
+          if (p.nal_type < 0)
+            continue;  // no picture
+          if (p.poc == kNoPoc || s.poc == kNoPoc)
+            return std::nullopt;  // not known which ones are shown before it
+          if (p.poc < s.poc)
+            start.left_out.push_back(i);
+        } else if (p.pts < s.pts) {
+          start.left_out.push_back(i);
+        }
+      }
+    }
+    return start;
+  };
+  auto found = find(false);
+  if (!found && decode_order_timestamps)
+    found = find(true);
+  return found;
 }
 
 H264PictureParser::H264PictureParser(const AVCodecParameters &par) {
@@ -649,6 +667,8 @@ H264PictureParser::Picture H264PictureParser::Parse(const AVPacket &packet) {
   picture.parsed = parser_->picture_structure != AV_PICTURE_STRUCTURE_UNKNOWN;
   picture.key = parser_->key_frame == 1;
   picture.intra = picture.parsed && parser_->pict_type == AV_PICTURE_TYPE_I;
+  if (picture.parsed)
+    picture.poc = parser_->output_picture_number;
   return picture;
 }
 
@@ -903,9 +923,12 @@ void FramesDecoderBase::BuildIndex() {
   std::vector<int64_t> packet_ends;  // pts + duration; AV_NOPTS_VALUE without a duration
   // H.264: FFmpeg's parser tells the pictures that decoding can start from (the NAL unit header
   // byte tells only IDR pictures). It reads the packets up to the first one, as it needs the
-  // parameter sets before it. With timestamps in decoding order only IDR pictures are starts.
+  // parameter sets before it. With timestamps in decoding order, after a start that is not an IDR
+  // picture it reads on up to the next start: the picture order counts, which need every packet
+  // in decoding order, tell the leading pictures of the start.
   std::optional<detail::H264PictureParser> h264_parser;
-  bool parse_h264 = codec_id == AV_CODEC_ID_H264 && !index_.decode_order_timestamps;
+  bool parse_h264 = codec_id == AV_CODEC_ID_H264;
+  bool after_start = false;  // the parser has read a start that is not an IDR picture
 
   while (true) {
     // Read the next frame from the video
@@ -989,8 +1012,11 @@ void FramesDecoderBase::BuildIndex() {
         auto picture = h264_parser->Parse(*packet);
         start_packet.intra = picture.intra;
         start_packet.random_access = picture.key && picture.intra;
-        if (start_packet.random_access)
-          parse_h264 = false;
+        start_packet.poc = picture.poc;
+        if (start_packet.random_access) {
+          parse_h264 = index_.decode_order_timestamps && !after_start;
+          after_start = true;
+        }
       }
       start_packets.push_back(start_packet);
       packet_keys.push_back(PacketKey(*packet));
@@ -1057,9 +1083,10 @@ void FramesDecoderBase::BuildIndex() {
       if (index_.decode_order_timestamps) {
         DALI_FAIL(make_string(
             "Video file \"", Filename(),
-            "\": the H.264 stream has no picture that decoding can start from (no IDR picture; "
-            "its timestamps follow the decoding order, so they do not tell the pictures shown "
-            "before another start), so the frames that can be decoded are not known."));
+            "\": the H.264 stream has no picture that decoding can start from (no IDR picture, "
+            "and no I-picture whose leading pictures FFmpeg's parser could tell; the timestamps "
+            "follow the decoding order and do not tell them), so the frames that can be decoded "
+            "are not known."));
       }
       DALI_FAIL(make_string("Video file \"", Filename(),
                             "\": the H.264 stream has no picture that decoding can start from (no "

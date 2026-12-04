@@ -1623,9 +1623,8 @@ message, or an HEVC IRAP picture), and the pictures before it, and those after i
 before it (HEVC RASL pictures, H.264 leading pictures), are left out (for example, those of a
 capture that starts in the middle of a GOP). Differences from FFmpeg: an H.264 recovery point on a
 P-picture (gradual decoding refresh) is not a start; an H.264 stream without a start begins at its
-first I-picture, where FFmpeg outputs nothing; in AVI, H.264 decoding starts at an IDR picture. An
-H.264 stream with no such picture raises an error when it is indexed. An H.265/HEVC stream without
-an IRAP picture is read from its first frame.
+first I-picture, where FFmpeg outputs nothing. An H.264 stream with no such picture raises an error
+when it is indexed. An H.265/HEVC stream without an IRAP picture is read from its first frame.
 
 The samples of a batch are decoded in parallel by several decoders, see `num_decoders`.
 Consecutive samples of one file that can be decoded without seeking are decoded by the same

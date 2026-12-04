@@ -24,6 +24,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <climits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -357,6 +358,9 @@ DLL_PUBLIC int NalLengthSize(const AVCodecParameters &par);
 DLL_PUBLIC bool HasKeyframeNal(const AVPacket &packet, AVCodecID codec_id, int length_size,
                                int *nal_type);
 
+// An H.264 picture order count that is not known (see H264PictureParser::Picture::poc)
+constexpr int kNoPoc = INT_MIN;
+
 /**
  * @brief What BuildIndex knows of a packet of an H.264 or HEVC stream to tell where decoding
  * from the start of the stream can start (see FindDecodableStart).
@@ -365,9 +369,11 @@ struct StartPacket {
   int64_t pts = 0;    // as the index has it (its pts, or its dts without one)
   int nal_type = -1;  // the type of its first slice (VCL NAL unit); -1 if it has none
   // H.264, from FFmpeg's parser (see H264PictureParser), if it knew the picture's parameter sets.
-  // BuildIndex reads them only up to the first packet that decoding can start from.
+  // BuildIndex reads them only up to the first packet that decoding can start from (with
+  // timestamps in decoding order, up to the next one after it).
   bool random_access = false;  // a keyframe to FFmpeg's parser whose first slice is an I slice
   bool intra = false;          // the first slice is an I slice
+  int poc = kNoPoc;            // the picture order count
 };
 
 /**
@@ -382,6 +388,10 @@ class DLL_PUBLIC H264PictureParser {
     bool key = false;     // key_frame: an IDR picture, a recovery point SEI message, or an
                           // I-picture that its heuristic flags
     bool intra = false;   // pict_type is I: the first slice is an I slice (only if `parsed`)
+    // output_picture_number: the picture order count (PicOrderCnt; only if `parsed`). It counts
+    // from the last IDR picture, or from where the parser started, and is right only if the parser
+    // got every packet of the stream from there, in decoding order.
+    int poc = kNoPoc;
   };
 
   explicit H264PictureParser(const AVCodecParameters &par);
@@ -424,14 +434,16 @@ struct DecodableStart {
  * H.264: decoding starts at the first IDR picture or `random_access` picture (a recovery point on
  * a P-picture, from a gradual decoding refresh, is not a start). Without one, it starts at the
  * first `intra` picture. After a start that is not an IDR picture, the pictures up to the next
- * start that are shown before it (by their timestamps) are left out: they are its leading
- * pictures. Timestamps in decoding order do not tell these, so there decoding starts only at an
- * IDR picture. Without a start: std::nullopt.
+ * start that are shown before it are left out: they are its leading pictures. They are told by
+ * their timestamps or, with timestamps in decoding order, by their picture order counts (`poc`);
+ * if those of the start or of a picture up to the next start are not known, decoding starts at
+ * the first IDR picture. Without a start: std::nullopt.
  *
  * @param packets The packets of the stream in decoding order: their positions are the decoding
  *        positions (IndexEntry::decode_idx)
  * @param decode_order_timestamps The timestamps follow the decoding order (see
- *        FrameIndex::decode_order_timestamps): they do not tell the pictures shown before another
+ *        FrameIndex::decode_order_timestamps): they do not tell the pictures shown before another,
+ *        the picture order counts do
  */
 DLL_PUBLIC std::optional<DecodableStart> FindDecodableStart(AVCodecID codec_id,
                                                             span<const StartPacket> packets,

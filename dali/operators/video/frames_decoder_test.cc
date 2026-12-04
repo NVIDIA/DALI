@@ -2978,13 +2978,14 @@ TEST(DecodableStartTest, Rules) {
     const char *what;
     AVCodecID codec;
     bool decode_order_timestamps;
-    std::vector<detail::StartPacket> packets;  // pts, nal_type, random_access, intra
+    std::vector<detail::StartPacket> packets;  // pts, nal_type, random_access, intra, poc
     std::optional<detail::DecodableStart> expected;
   };
   constexpr auto h264 = AV_CODEC_ID_H264, hevc = AV_CODEC_ID_HEVC;
   constexpr int kP = 1, kIdr = detail::kH264IdrSlice;  // H.264: a non-IDR slice, an IDR slice
   constexpr int kTrail = 1, kRadl = 7, kRasl = detail::kHevcRaslN, kCra = detail::kHevcCra;
-  constexpr bool kRa = true, kI = true;  // H.264: random_access, intra
+  constexpr bool kRa = true, kI = true, kNo = false;  // H.264: random_access, intra
+  constexpr int kNoPoc = detail::kNoPoc;
   std::vector<Case> cases = {
       {"H.264, two pictures before an IDR picture", h264, false,
        {{1, kP}, {0, kP}, {4, kIdr}, {6, kP}, {5, kP}},
@@ -3010,10 +3011,21 @@ TEST(DecodableStartTest, Rules) {
       {"H.264 without a start or an I-picture", h264, false,
        {{1, kP}, {0, kP}, {2, kP}},
        std::nullopt},
-      {"H.264, timestamps in decoding order (AVI): an IDR picture after a random access one", h264,
-       true, {{0, kP, kRa, kI}, {1, kP}, {2, kIdr}, {3, kP}},
+      {"H.264, timestamps in decoding order (AVI): the leading pictures by picture order count, "
+       "until an IDR picture (which counts from 0 again)", h264, true,
+       {{0, kP, kRa, kI, 4}, {1, kP, kNo, kNo, 0}, {2, kP, kNo, kNo, 2}, {3, kP, kNo, kNo, 6},
+        {4, kIdr, kNo, kI, 0}, {5, kP, kNo, kNo, 2}},
+       detail::DecodableStart{0, {1, 2}}},
+      {"H.264, timestamps in decoding order (AVI): the first I-picture without a start", h264, true,
+       {{0, kP, kNo, kNo, 2}, {1, kP, kNo, kI, 8}, {2, kP, kNo, kNo, 4}, {3, kP, kNo, kNo, 10}},
+       detail::DecodableStart{1, {0, 2}}},
+      {"H.264, timestamps in decoding order (AVI): the start's picture order count not known", h264,
+       true, {{0, kP, kRa, kI, kNoPoc}, {1, kP}, {2, kIdr}, {3, kP}},
        detail::DecodableStart{2, {0, 1}}},
-      {"H.264, timestamps in decoding order (AVI), no IDR picture", h264, true,
+      {"H.264, timestamps in decoding order (AVI): a leading picture's count not known", h264, true,
+       {{0, kP, kRa, kI, 4}, {1, kP, kNo, kNo, 0}, {2, kP, kNo, kNo, kNoPoc}, {3, kIdr}, {4, kP}},
+       detail::DecodableStart{3, {0, 1, 2}}},
+      {"H.264, timestamps in decoding order (AVI), no IDR picture, counts not known", h264, true,
        {{0, kP, kRa, kI}, {1, kP}, {2, kP}},
        std::nullopt},
       {"H.264 without slices", h264, false,
@@ -3105,6 +3117,24 @@ TEST(H264PictureParserTest, OpenGopClip) {
   }
 }
 
+// FFmpeg's parser counts the pictures in their display order (the picture order count), which
+// tells the leading pictures of a start in AVI, whose timestamps follow the decoding order
+TEST(H264PictureParserTest, PictureOrderCount) {
+  // An I-picture with a recovery point and its two leading pictures, then an IDR picture (see
+  // DALI_extra db/video/decodable_start/README.rst)
+  auto path = make_string(testing::dali_extra_path(),
+                          "/db/video/decodable_start/h264_open_gop_then_idr.avi");
+  auto pictures = ParsePictures(path);
+  ASSERT_EQ(pictures.size(), 67u) << path;
+  for (int i = 0; i < 4; i++)
+    ASSERT_TRUE(pictures[i].parsed) << "packet " << i;
+  EXPECT_TRUE(pictures[0].key && pictures[0].intra);
+  EXPECT_LT(pictures[1].poc, pictures[0].poc);
+  EXPECT_LT(pictures[2].poc, pictures[0].poc);
+  EXPECT_EQ(pictures[3].poc, 0);  // the IDR picture
+  EXPECT_GT(pictures[4].poc, 0);
+}
+
 // A picture whose parameter sets the parser has not seen is not read: not an I-picture, whatever
 // the parser's default picture type
 TEST(H264PictureParserTest, NoParameterSets) {
@@ -3129,6 +3159,7 @@ TEST(H264PictureParserTest, NoParameterSets) {
       auto picture = parser.Parse(*packet);
       EXPECT_FALSE(picture.parsed);
       EXPECT_FALSE(picture.intra);
+      EXPECT_EQ(picture.poc, detail::kNoPoc);
     }
     av_packet_unref(packet);
   }

@@ -2197,7 +2197,7 @@ decodable_start_cases = {
     DecodableStart.HEVC_MID_GOP: (63, 52, None, True),
     DecodableStart.HEVC_RADL: (63, 42, None, True),
     DecodableStart.H264_GDR_THEN_IDR: (127, 64, None, True),
-    DecodableStart.H264_OPEN_GOP_THEN_IDR_AVI: (67, 64, None, True),
+    DecodableStart.H264_OPEN_GOP_THEN_IDR_AVI: (67, 65, None, True),
     DecodableStart.H264_OPEN_GOP: (54, 52, None, True),
     DecodableStart.H264_NO_INTRA: (9, None, None, False),
     DecodableStart.H264_NO_RECOVERY_POINT: (54, 52, DecodableStart.H264_OPEN_GOP, True),
@@ -2208,12 +2208,11 @@ decodable_start_cases = {
 }
 
 # PyAV also outputs pictures before the start: the made-up pictures before an HEVC IRAP picture,
-# those from an H.264 recovery point with a count, or from one that is not an IDR picture in AVI
+# or those from an H.264 recovery point with a count
 decodable_start_pyav_outputs_more = {
     DecodableStart.HEVC_MID_GOP,
     DecodableStart.HEVC_RADL,
     DecodableStart.H264_GDR_THEN_IDR,
-    DecodableStart.H264_OPEN_GOP_THEN_IDR_AVI,
 }
 
 decodable_start_decoded = [c for c, (_, frames, _, _) in decodable_start_cases.items() if frames]
