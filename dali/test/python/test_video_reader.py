@@ -700,6 +700,53 @@ def test_avi_with_bframes_read_in_display_order(path):
             np.testing.assert_array_equal(video[-1], video[-2])
 
 
+@params(*itertools.product((1, 2, 4), (1, 2)))
+def test_avi_with_bframes_shuffled_across_decoders(num_decoders, prefetch_queue_depth):
+    """Shuffled samples of both AVI_WITH_BFRAMES files on several decoders, decoding batches ahead:
+    decoders switch between the stateful mpeg4_unpack_bframes path and H.264 and seek within each.
+    Every frame must still be the requested one, in display order."""
+    refs = [_display_order_reference(path) for path in AVI_WITH_BFRAMES]
+    sequence_length = 8
+    entries = []
+    for label, path in enumerate(AVI_WITH_BFRAMES):
+        starts = range(0, len(refs[label][0]) - sequence_length + 1, 6)
+        entries += [f"{path} {label} {s} {s + sequence_length}" for s in starts]
+    list_file = _write_file_list(entries)
+    batch_size = 4
+
+    @pipeline_def(
+        batch_size=batch_size,
+        num_threads=4,
+        device_id=0,
+        prefetch_queue_depth=prefetch_queue_depth,
+        seed=1234,
+    )
+    def pipe():
+        video, label, frame_num = fn.experimental.readers.video(
+            device="gpu",
+            file_list=list_file,
+            file_list_format="frames",
+            sequence_length=sequence_length,
+            enable_frame_num=True,
+            random_shuffle=True,
+            num_decoders=num_decoders,
+            # the reader's own: how many batches its decoders decode ahead
+            prefetch_queue_depth=prefetch_queue_depth,
+        )
+        return video, label, frame_num
+
+    p = pipe()
+    p.build()
+    for _ in range((len(entries) + batch_size - 1) // batch_size):
+        video, label, frame_num = (out.as_cpu() for out in p.run())
+        for i in range(batch_size):
+            idx = int(np.array(label[i]).flatten()[0])
+            first = int(np.array(frame_num[i]).flatten()[0])
+            truth, mask = refs[idx]
+            frames = range(first, first + sequence_length)
+            _check_frames_shown(AVI_WITH_BFRAMES[idx], frames, np.array(video[i]), truth, mask)
+
+
 @params(*itertools.product(AVI_WITH_BFRAMES, (True, False)))
 def test_avi_with_bframes_decoded_in_display_order(path, build_index):
     """As test_avi_with_bframes_read_in_display_order, for the video decoder: with an index, and
