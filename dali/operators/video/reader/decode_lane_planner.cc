@@ -126,7 +126,7 @@ DecodeWork FileWork(span<const PlannedRun> runs, const LaneStart &start, span<co
   const auto &file = runs[order[0]];
   bool held = Holds(start, file.filename);
   const auto &index = *file.index;
-  DecodePosition pos = held ? start.pos : DecodePosition{};
+  DecodePosition pos = held ? start.pos : FramesDecoderBase::PositionAt(index, 0);
   DecodeWork work;
   work.reopens = held ? 0 : 1;
   for (int r : order) {
