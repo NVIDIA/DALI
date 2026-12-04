@@ -18,6 +18,7 @@
 #include <iomanip>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -570,7 +571,9 @@ StartPacket ReadStartPacket(const AVPacket &packet, AVCodecID codec_id, int leng
   return start;
 }
 
-DecodableStart FindDecodableStart(AVCodecID codec_id, span<const StartPacket> packets) {
+std::optional<DecodableStart> FindDecodableStart(AVCodecID codec_id,
+                                                 span<const StartPacket> packets,
+                                                 bool decode_order_timestamps) {
   int n = static_cast<int>(packets.size());
   DecodableStart start;
   if (codec_id == AV_CODEC_ID_HEVC) {
@@ -591,15 +594,55 @@ DecodableStart FindDecodableStart(AVCodecID codec_id, span<const StartPacket> pa
     return start;
   }
   assert(codec_id == AV_CODEC_ID_H264);
-  int idr = 0;
-  while (idr < n && packets[idr].nal_type != kH264IdrSlice)
-    idr++;
-  if (idr == n)
-    return start;  // no IDR picture: read whole
-  start.first = idr;
-  for (int i = 0; i < idr; i++)  // an IDR picture has no leading pictures
+  auto is_start = [&](const StartPacket &p) {
+    return p.nal_type == kH264IdrSlice || (!decode_order_timestamps && p.random_access);
+  };
+  int first = 0;
+  while (first < n && !is_start(packets[first]))
+    first++;
+  if (first == n)
+    return std::nullopt;
+  start.first = first;
+  for (int i = 0; i < first; i++)
     start.left_out.push_back(i);
+  if (packets[first].nal_type != kH264IdrSlice) {
+    // The pictures after it that are shown before it (an IDR picture has none) refer to pictures
+    // before it, until the next start
+    for (int i = first + 1; i < n && !is_start(packets[i]); i++) {
+      if (packets[i].pts < packets[first].pts)
+        start.left_out.push_back(i);
+    }
+  }
   return start;
+}
+
+H264PictureParser::H264PictureParser(const AVCodecParameters &par) {
+  ctx_.reset(avcodec_alloc_context3(nullptr));
+  DALI_ENFORCE(ctx_, "Could not allocate a codec context for FFmpeg's H.264 parser");
+  // With the extradata: avcC (the packets have length-prefixed NAL units) or Annex B parameter sets
+  DALI_ENFORCE(avcodec_parameters_to_context(ctx_.get(), &par) >= 0,
+               "Could not set up a codec context for FFmpeg's H.264 parser");
+  parser_.reset(av_parser_init(AV_CODEC_ID_H264));
+  DALI_ENFORCE(parser_, "Could not create FFmpeg's H.264 parser");
+  parser_->flags |= PARSER_FLAG_COMPLETE_FRAMES;  // a packet is a whole access unit
+}
+
+H264PictureParser::Picture H264PictureParser::Parse(const AVPacket &packet) {
+  Picture picture;
+  if (packet.size <= 0)
+    return picture;  // no picture (and a parser takes an empty buffer for the end of the stream)
+  uint8_t *out = nullptr;
+  int out_size = 0;
+  av_parser_parse2(parser_.get(), ctx_.get(), &out, &out_size, packet.data, packet.size,
+                   packet.pts, packet.dts, packet.pos);
+  // The fields describe this packet: with complete frames the parser holds nothing back, and it
+  // resets them for every packet. It sets picture_structure only once it has read a slice header,
+  // which needs the slice's PPS and SPS; without them pict_type tells nothing (it may be its
+  // default, I).
+  picture.parsed = parser_->picture_structure != AV_PICTURE_STRUCTURE_UNKNOWN;
+  picture.key = parser_->key_frame == 1;
+  picture.intra = picture.parsed && parser_->pict_type == AV_PICTURE_TYPE_I;
+  return picture;
 }
 
 std::vector<uint8_t> ParameterSets(const AVPacket &packet, AVCodecID codec_id, int length_size) {
@@ -850,6 +893,11 @@ void FramesDecoderBase::BuildIndex() {
   bool find_start = codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC;
   std::vector<detail::StartPacket> start_packets;
   std::vector<PacketKeyType> packet_keys;
+  // H.264: FFmpeg's parser tells the pictures that decoding can start from (the NAL unit header
+  // byte tells only IDR pictures). It reads the packets up to the first one, as it needs the
+  // parameter sets before it. With timestamps in decoding order only IDR pictures are starts.
+  std::optional<detail::H264PictureParser> h264_parser;
+  bool parse_h264 = codec_id == AV_CODEC_ID_H264 && !index_.decode_order_timestamps;
 
   while (true) {
     // Read the next frame from the video
@@ -924,8 +972,18 @@ void FramesDecoderBase::BuildIndex() {
 
     // Every packet, hidden ones too, so that the positions are the decoding positions
     if (find_start) {
-      start_packets.push_back(
-          detail::ReadStartPacket(*packet, codec_id, nal_length_size, entry.pts));
+      auto start_packet = detail::ReadStartPacket(*packet, codec_id, nal_length_size, entry.pts);
+      if (start_packet.nal_type == detail::kH264IdrSlice)
+        parse_h264 = false;  // a start: no picture after it is needed
+      if (parse_h264) {
+        if (!h264_parser)
+          h264_parser.emplace(codecpar);
+        auto picture = h264_parser->Parse(*packet);
+        start_packet.random_access = picture.key && picture.intra;
+        if (start_packet.random_access)
+          parse_h264 = false;
+      }
+      start_packets.push_back(start_packet);
       packet_keys.push_back(PacketKey(*packet));
     }
 
@@ -976,15 +1034,32 @@ void FramesDecoderBase::BuildIndex() {
   }
 
   // H.264 and HEVC: the packets before the first picture that decoding can start from, and the
-  // HEVC RASL pictures after a CRA or BLA start, refer to pictures that are not in the stream
+  // leading pictures of the start (HEVC RASL pictures after a CRA or BLA picture, H.264 pictures
+  // shown before a start that is not an IDR picture), refer to pictures that are not in the stream
   // (e.g. a capture that starts in the middle of a GOP). No decoder outputs them: they are left
   // out of the index, and the GPU decoder does not send them (see FrameIndex::left_out_packets).
   if (find_start && !start_packets.empty()) {
-    auto start = detail::FindDecodableStart(codec_id, make_cspan(start_packets));
-    index_.first_decode_idx = start.first;
-    const auto &left_out = start.left_out;
+    auto start = detail::FindDecodableStart(codec_id, make_cspan(start_packets),
+                                            index_.decode_order_timestamps);
+    if (!start) {
+      index_.index.clear();
+      num_frames_ = -1;
+      if (index_.decode_order_timestamps) {
+        DALI_FAIL(make_string(
+            "Video file \"", Filename(),
+            "\": the H.264 stream has no picture that decoding can start from (no IDR picture; "
+            "its timestamps follow the decoding order, so they do not tell the pictures shown "
+            "before another start), so the frames that can be decoded are not known."));
+      }
+      DALI_FAIL(make_string("Video file \"", Filename(),
+                            "\": the H.264 stream has no picture that decoding can start from (no "
+                            "IDR picture and no random access I-picture), so the frames that can "
+                            "be decoded are not known."));
+    }
+    index_.first_decode_idx = start->first;
+    const auto &left_out = start->left_out;
     if (!left_out.empty()) {
-      LOG_LINE << "Decoding starts at packet " << start.first << ", " << left_out.size()
+      LOG_LINE << "Decoding starts at packet " << start->first << ", " << left_out.size()
                << " packets left out" << std::endl;
       auto is_left_out = [&](const IndexEntry &e) {
         return std::binary_search(left_out.begin(), left_out.end(), e.decode_idx);

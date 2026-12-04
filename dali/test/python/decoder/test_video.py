@@ -357,24 +357,6 @@ def test_video_no_timestamps_in_first_packets_input():
         os.remove(path)
 
 
-def test_video_no_picture_error():
-    """An H.264 stream with no picture that decoding can start from (no IDR picture, recovery point
-    or intra picture): reading a frame raises an error (GPU reader and mixed decoder; H.264 is not
-    enabled on the CPU)"""
-    skip_if_m60()
-    path = f"{get_dali_extra_path()}/db/video/decodable_start/h264_no_intra.ts"
-
-    @pipeline_def(batch_size=1, num_threads=1, device_id=0)
-    def reader_pipe():
-        return fn.experimental.readers.video(device="gpu", filenames=[path], sequence_length=1)
-
-    with assert_raises(RuntimeError, regex="Frame 0 .* was not decoded"):
-        reader_pipe().run()
-
-    with assert_raises(RuntimeError, regex="Frame 0 .* was not decoded"):
-        read_video_gpu(path, 1, GpuVideoOp.DECODER)
-
-
 @params(
     "crop_left=64:crop_top=8",
     "crop_left=16:crop_right=16:crop_top=8:crop_bottom=8",
@@ -2191,9 +2173,16 @@ class DecodableStart(Enum):
     H264_GDR_THEN_IDR = "decodable_start/h264_gdr_then_idr.ts"  # GDR recovery points, then an IDR
     # an I-picture with a recovery point and its leading pictures, then an IDR picture, in AVI
     H264_OPEN_GOP_THEN_IDR_AVI = "decodable_start/h264_open_gop_then_idr.avi"
+    # an I-picture with a recovery point, then pictures shown before it; no IDR picture
+    H264_OPEN_GOP = "decodable_start/h264_open_gop.ts"
+    H264_NO_INTRA = "decodable_start/h264_no_intra.ts"  # no IDR picture, no I-picture
+    # an I-picture without a recovery point, then one with a recovery point
+    H264_INTRA_BEFORE_RECOVERY_POINT = "decodable_start/h264_intra_before_recovery_point.ts"
+    # the SPS and PPS only in the pictures before the recovery point
+    H264_PARAMETER_SETS_IN_LEAD_IN = "decodable_start/h264_parameter_sets_in_lead_in.ts"
 
 
-# case: (packets, frames, whether to seek in it)
+# case: (packets, frames or None if indexing raises an error, whether to seek in it)
 decodable_start_cases = {
     DecodableStart.H264_MID_GOP: (42, 40, True),
     DecodableStart.H264_MID_GOP_AVI: (42, 40, True),
@@ -2202,6 +2191,10 @@ decodable_start_cases = {
     DecodableStart.HEVC_RADL: (63, 42, True),
     DecodableStart.H264_GDR_THEN_IDR: (127, 64, True),
     DecodableStart.H264_OPEN_GOP_THEN_IDR_AVI: (67, 64, True),
+    DecodableStart.H264_OPEN_GOP: (54, 52, True),
+    DecodableStart.H264_NO_INTRA: (9, None, False),
+    DecodableStart.H264_INTRA_BEFORE_RECOVERY_POINT: (63, 40, True),
+    DecodableStart.H264_PARAMETER_SETS_IN_LEAD_IN: (63, 52, False),
 }
 
 # PyAV also outputs pictures before the start: the made-up pictures before an HEVC IRAP picture,
@@ -2212,6 +2205,9 @@ decodable_start_pyav_outputs_more = {
     DecodableStart.H264_GDR_THEN_IDR,
     DecodableStart.H264_OPEN_GOP_THEN_IDR_AVI,
 }
+
+decodable_start_decoded = [c for c, (_, frames, _) in decodable_start_cases.items() if frames]
+decodable_start_errors = [c for c, (_, frames, _) in decodable_start_cases.items() if not frames]
 
 
 def video_path(case):
@@ -2254,7 +2250,7 @@ def decoder_pipe(path, frames=None):
     return pipe()
 
 
-@params(*decodable_start_cases)
+@params(*decodable_start_decoded)
 def test_decodable_start_fixture(case):
     """The file has the packets, PyAV decodes the frames, and the frames next to each other differ
     enough for the tests below to tell them apart"""
@@ -2270,7 +2266,7 @@ def test_decodable_start_fixture(case):
     assert neighbours.mean(axis=(1, 2, 3)).min() > 1.5
 
 
-@params(*decodable_start_cases)
+@params(*decodable_start_decoded)
 def test_decodable_start_decoder(case):
     """The decoder returns the frames that PyAV decodes, read in a row and picked out of order"""
     skip_if_m60()
@@ -2288,7 +2284,7 @@ def test_decodable_start_decoder(case):
         assert_frames_match_pyav(picked_frames, picked, reference, f"{case}: picked")
 
 
-@params(*[c for c in decodable_start_cases if decodable_start_cases[c][2]])
+@params(*[c for c in decodable_start_decoded if decodable_start_cases[c][2]])
 def test_decodable_start_reader(case, sequence_length=4):
     """The reader's epoch has the frames that PyAV decodes, and each sample has them, in a random
     order of the samples"""
@@ -2319,6 +2315,27 @@ def test_decodable_start_reader(case, sequence_length=4):
         for i in range(batch_size):
             nums = np.array(frame_nums[i]).reshape(-1).tolist()
             assert_frames_match_pyav(np.array(videos[i]), nums, reference, f"{case}: reader")
+
+
+@params(*decodable_start_errors)
+def test_decodable_start_error(case):
+    """An H.264 stream without a picture that decoding can start from raises an error when it is
+    indexed, by the GPU reader and the mixed decoder (H.264 is not enabled on the CPU)"""
+    skip_if_m60()
+    path = video_path(case)
+
+    @pipeline_def(batch_size=1, num_threads=1, device_id=0)
+    def reader_pipe():
+        return fn.experimental.readers.video(
+            device="gpu", filenames=[path], sequence_length=1, name="Reader"
+        )
+
+    with assert_raises(RuntimeError, regex="no picture that decoding can start from"):
+        pipe = reader_pipe()
+        pipe.build()
+        pipe.run()
+    with assert_raises(RuntimeError, regex="no picture that decoding can start from"):
+        decoder_pipe(path).run()
 
 
 # Frames are compared subsampled by this factor in each dimension: small enough to keep every file

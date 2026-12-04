@@ -25,6 +25,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -2976,50 +2977,159 @@ TEST(DecodableStartTest, Rules) {
   struct Case {
     const char *what;
     AVCodecID codec;
-    std::vector<detail::StartPacket> packets;  // pts, nal_type
-    detail::DecodableStart expected;
+    bool decode_order_timestamps;
+    std::vector<detail::StartPacket> packets;  // pts, nal_type, random_access
+    std::optional<detail::DecodableStart> expected;
   };
   constexpr auto h264 = AV_CODEC_ID_H264, hevc = AV_CODEC_ID_HEVC;
   constexpr int kP = 1, kIdr = detail::kH264IdrSlice;  // H.264: a non-IDR slice, an IDR slice
   constexpr int kTrail = 1, kRadl = 7, kRasl = detail::kHevcRaslN, kCra = detail::kHevcCra;
+  constexpr bool kRa = true;  // H.264: random_access
   std::vector<Case> cases = {
-      {"H.264, two pictures before an IDR picture", h264,
+      {"H.264, two pictures before an IDR picture", h264, false,
        {{1, kP}, {0, kP}, {4, kIdr}, {6, kP}, {5, kP}},
-       {2, {0, 1}}},
-      {"H.264, an IDR picture first", h264,
+       detail::DecodableStart{2, {0, 1}}},
+      {"H.264, an IDR picture first", h264, false,
        {{0, kIdr}, {2, kP}, {1, kP}},
-       {0, {}}},
-      {"H.264 without an IDR picture", h264,
-       {{2, kP}, {0, kP}, {1, kP}, {5, kP}},
-       {0, {}}},
-      {"the same with an IDR picture later", h264,
-       {{2, kP}, {0, kP}, {1, kP}, {3, kIdr}, {4, kP}},
-       {3, {0, 1, 2}}},
-      {"H.264 without slices", h264,
+       detail::DecodableStart{0, {}}},
+      {"H.264, a random access I-picture first, then pictures shown before it", h264, false,
+       {{2, kP, kRa}, {0, kP}, {1, kP}, {5, kP}, {3, kP}},
+       detail::DecodableStart{0, {1, 2}}},
+      {"the same with an IDR picture later", h264, false,
+       {{2, kP, kRa}, {0, kP}, {1, kP}, {3, kIdr}, {4, kP}},
+       detail::DecodableStart{0, {1, 2}}},
+      {"H.264, the leading pictures end at the next start", h264, false,
+       {{4, kP, kRa}, {3, kP}, {8, kP, kRa}, {1, kP}, {0, kIdr}, {2, kP}},
+       detail::DecodableStart{0, {1}}},
+      {"H.264, pictures before a random access one", h264, false,
+       {{1, kP}, {0, kP}, {4, kP}, {3, kP}, {8, kP, kRa}, {6, kP}, {7, kP}, {9, kP}},
+       detail::DecodableStart{4, {0, 1, 2, 3, 5, 6}}},
+      {"H.264 without a start", h264, false,
+       {{1, kP}, {0, kP}, {2, kP}},
+       std::nullopt},
+      {"H.264, timestamps in decoding order (AVI): an IDR picture after a random access one", h264,
+       true, {{0, kP, kRa}, {1, kP}, {2, kIdr}, {3, kP}},
+       detail::DecodableStart{2, {0, 1}}},
+      {"H.264, timestamps in decoding order (AVI), no IDR picture", h264, true,
+       {{0, kP, kRa}, {1, kP}, {2, kP}},
+       std::nullopt},
+      {"H.264 without slices", h264, false,
        {{0, -1}, {1, -1}},
-       {0, {}}},
-      {"HEVC, a CRA picture and its RASL pictures, then another one", hevc,
+       std::nullopt},
+      {"HEVC, a CRA picture and its RASL pictures, then another one", hevc, false,
        {{2, kCra}, {0, kRasl}, {1, kRasl}, {3, kTrail}, {4, kTrail}, {7, kCra}, {6, kRasl},
         {8, kTrail}},
-       {0, {1, 2}}},
-      {"HEVC, a BLA_W_LP picture and its RASL pictures", hevc,
+       detail::DecodableStart{0, {1, 2}}},
+      {"HEVC, a BLA_W_LP picture and its RASL pictures", hevc, false,
        {{2, detail::kHevcBlaWLp}, {0, kRasl}, {1, kRasl}, {3, kTrail}},
-       {0, {1, 2}}},
-      {"HEVC, an IDR_W_RADL picture and its RADL pictures", hevc,
+       detail::DecodableStart{0, {1, 2}}},
+      {"HEVC, an IDR_W_RADL picture and its RADL pictures", hevc, false,
        {{2, detail::kHevcIdrWRadl}, {0, kRadl}, {1, kRadl}, {3, kTrail}},
-       {0, {}}},
-      {"HEVC, pictures before a CRA picture", hevc,
+       detail::DecodableStart{0, {}}},
+      {"HEVC, pictures before a CRA picture", hevc, false,
        {{1, kTrail}, {0, kTrail}, {4, kCra}, {2, kRasl}, {3, kRasl}, {5, kTrail}},
-       {2, {0, 1, 3, 4}}},
-      {"HEVC without an IRAP picture", hevc,
+       detail::DecodableStart{2, {0, 1, 3, 4}}},
+      {"HEVC without an IRAP picture", hevc, false,
        {{1, kTrail}, {0, kTrail}},
-       {0, {}}},
+       detail::DecodableStart{0, {}}},
   };
   for (auto &c : cases) {
-    auto start = detail::FindDecodableStart(c.codec, make_cspan(c.packets));
-    EXPECT_EQ(start.first, c.expected.first) << c.what;
-    EXPECT_EQ(start.left_out, c.expected.left_out) << c.what;
+    auto start = detail::FindDecodableStart(c.codec, make_cspan(c.packets),
+                                            c.decode_order_timestamps);
+    ASSERT_EQ(start.has_value(), c.expected.has_value()) << c.what;
+    if (start) {
+      EXPECT_EQ(start->first, c.expected->first) << c.what;
+      EXPECT_EQ(start->left_out, c.expected->left_out) << c.what;
+    }
   }
+}
+
+namespace {
+
+// What FFmpeg's H.264 parser tells of each packet of the video stream of a file, fed in decoding
+// order, as BuildIndex feeds it
+std::vector<detail::H264PictureParser::Picture> ParsePictures(const std::string &path) {
+  AVUniquePtr<AVFormatContext> ctx;
+  if (avformat_open_input(&ctx, path.c_str(), nullptr, nullptr) < 0) {
+    ADD_FAILURE() << "Cannot open " << path;
+    return {};
+  }
+  int stream = -1;
+  if (avformat_find_stream_info(ctx, nullptr) >= 0)
+    stream = av_find_best_stream(ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+  if (stream < 0) {
+    ADD_FAILURE() << "No video stream in " << path;
+    return {};
+  }
+  detail::H264PictureParser parser(*ctx->streams[stream]->codecpar);
+  AVUniquePtr<AVPacket> packet(av_packet_alloc());
+  std::vector<detail::H264PictureParser::Picture> pictures;
+  while (av_read_frame(ctx, packet) == 0) {
+    if (packet->stream_index == stream)
+      pictures.push_back(parser.Parse(*packet));
+    av_packet_unref(packet);
+  }
+  return pictures;
+}
+
+}  // namespace
+
+// FFmpeg's parser flags the I-pictures with a recovery point SEI message as keyframes, and tells
+// the I-pictures, in MP4 (avcC: length-prefixed NAL units) and in MPEG-TS (Annex B)
+TEST(H264PictureParserTest, OpenGopClip) {
+  auto dir = make_string(testing::dali_extra_path(), "/db/video/");
+  struct Clip {
+    std::string path;
+    size_t packets;
+    std::set<int> key, intra;
+  };
+  // open_gop_h264.mp4: an IDR picture, then I-pictures with a recovery point (see
+  // DALI_extra db/video/decodable_start/README.rst); h264_no_recovery_point.ts: its packets from
+  // packet 10 on, without the SEI messages
+  std::vector<Clip> clips = {
+      {dir + "non_idr_keyframes/open_gop_h264.mp4", 64, {0, 10, 24, 35, 48, 57},
+       {0, 10, 24, 35, 48, 57}},
+      {dir + "decodable_start/h264_no_recovery_point.ts", 54, {}, {0, 14, 25, 38, 47}},
+  };
+  for (auto &clip : clips) {
+    auto pictures = ParsePictures(clip.path);
+    ASSERT_EQ(pictures.size(), clip.packets) << clip.path;
+    for (int i = 0; i < static_cast<int>(pictures.size()); i++) {
+      EXPECT_TRUE(pictures[i].parsed) << clip.path << ": packet " << i;
+      EXPECT_EQ(pictures[i].key, clip.key.count(i) > 0) << clip.path << ": packet " << i;
+      EXPECT_EQ(pictures[i].intra, clip.intra.count(i) > 0) << clip.path << ": packet " << i;
+    }
+  }
+}
+
+// A picture whose parameter sets the parser has not seen is not read: not an I-picture, whatever
+// the parser's default picture type
+TEST(H264PictureParserTest, NoParameterSets) {
+  // The SPS and PPS are only in packet 0 of this file (in-band, no extradata is used here)
+  auto path = make_string(testing::dali_extra_path(),
+                          "/db/video/decodable_start/h264_parameter_sets_in_lead_in.ts");
+  AVUniquePtr<AVFormatContext> ctx;
+  ASSERT_GE(avformat_open_input(&ctx, path.c_str(), nullptr, nullptr), 0) << path;
+  ASSERT_GE(avformat_find_stream_info(ctx, nullptr), 0) << path;
+  int stream = av_find_best_stream(ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+  ASSERT_GE(stream, 0) << path;
+  AVCodecParameters *par = avcodec_parameters_alloc();
+  ASSERT_NE(par, nullptr);
+  auto free_par = AtScopeExit([&] { avcodec_parameters_free(&par); });
+  par->codec_type = AVMEDIA_TYPE_VIDEO;
+  par->codec_id = AV_CODEC_ID_H264;
+  detail::H264PictureParser parser(*par);
+  AVUniquePtr<AVPacket> packet(av_packet_alloc());
+  int packets = 0;
+  while (packets < 2 && av_read_frame(ctx, packet) == 0) {
+    if (packet->stream_index == stream && packets++ == 1) {  // packet 1, fed alone
+      auto picture = parser.Parse(*packet);
+      EXPECT_FALSE(picture.parsed);
+      EXPECT_FALSE(picture.intra);
+    }
+    av_packet_unref(packet);
+  }
+  EXPECT_EQ(packets, 2) << path;
 }
 
 // Annex B: two start codes in a row, or zeros before a start code, are not a NAL unit (whose first
