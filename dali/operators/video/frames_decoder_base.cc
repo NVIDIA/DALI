@@ -670,7 +670,8 @@ struct SyncPacket {
 };
 
 /**
- * @brief Records IndexEntry::seek_decode_idx for the frames that SeekFrame seeks to.
+ * @brief Records IndexEntry::seek_decode_idx for the frames that SeekFrame seeks to, and in MP4/MOV,
+ * IndexEntry::seek_timestamp for the keyframes where a seek to their own timestamp lands early.
  *
  * A seek to the keyframe's seek timestamp (FrameIndex::SeekTimestamp) lands on the keyframe itself,
  * or at the start of the stream for a target that is not a keyframe (frame 0 before the first
@@ -679,11 +680,19 @@ struct SyncPacket {
  * All-intra streams are not asked: a seek lands on the keyframe there, and asking would read the
  * whole file again.
  *
+ * If `retry_later_frames`, a keyframe whose seek lands before it takes the seek timestamp of the
+ * first later frame of its GOP that lands on it, so that SeekFrame skips the GOP before: mov seeks
+ * by pts minus one offset for the whole stream (the lowest pts in the edit list), which can exceed
+ * the keyframe's own composition offset.
+ *
  * Leaves the demuxer at an arbitrary position: the caller resets it.
  */
 void RecordSeekLandings(AVFormatContext *ctx, int stream_id, AVPacket *packet_buf,
-                        FrameIndex &index, bool has_hidden_packets,
+                        FrameIndex &index, bool has_hidden_packets, bool retry_later_frames,
                         std::vector<SyncPacket> sync_packets) {
+  // The stream offset exceeds the keyframe's composition offset by at most the reorder delay,
+  // which H.264 and HEVC bound by the DPB size
+  constexpr int kMaxLaterFramesTried = 16;
   bool all_keyframes = std::all_of(index.index.begin(), index.index.end(),
                                    [](const IndexEntry &e) { return e.is_keyframe; });
   bool ask_demuxer = has_hidden_packets && !all_keyframes;
@@ -691,21 +700,12 @@ void RecordSeekLandings(AVFormatContext *ctx, int stream_id, AVPacket *packet_bu
   if (ask_demuxer)
     std::stable_sort(sync_packets.begin(), sync_packets.end(),
                      [](const SyncPacket &a, const SyncPacket &b) { return a.key < b.key; });
-  int prev_target = -1;
-  for (size_t i = 0; i < index.size(); i++) {
-    int target = index[i].last_keyframe_id;
-    if (target == prev_target)
-      continue;  // last_keyframe_id does not decrease
-    prev_target = target;
-    auto &entry = index[target];
-    entry.seek_decode_idx = entry.is_keyframe ? entry.decode_idx : 0;
-    if (!ask_demuxer)
-      continue;
-    if (av_seek_frame(ctx, stream_id, index.SeekTimestamp(target), AVSEEK_FLAG_BACKWARD) < 0) {
-      LOG_LINE << "Not seekable: seeks are assumed to land on their keyframes" << std::endl;
-      ask_demuxer = false;
-      continue;
-    }
+  constexpr int kLandingUnknown = -1;  // landed on a packet not in sync_packets, or read nothing
+  constexpr int kNotSeekable = -2;     // the seek itself failed
+  // The decoding position where a seek to the seek timestamp of `frame` lands, or one of the above
+  auto seek_landing = [&](int frame) {
+    if (av_seek_frame(ctx, stream_id, index.SeekTimestamp(frame), AVSEEK_FLAG_BACKWARD) < 0)
+      return kNotSeekable;
     int ret;
     while ((ret = av_read_frame(ctx, packet_buf)) == 0) {
       auto packet = AVPacketScope(packet_buf, av_packet_unref);
@@ -716,15 +716,46 @@ void RecordSeekLandings(AVFormatContext *ctx, int stream_id, AVPacket *packet_bu
           sync_packets.begin(), sync_packets.end(), key,
           [](const SyncPacket &s, const PacketKeyType &k) { return s.key < k; });
       if (landing != sync_packets.end() && landing->key == key)
-        entry.seek_decode_idx = landing->decode_idx;
-      else
-        LOG_LINE << "A seek to frame " << target << " landed on an unknown packet: assumed to "
-                 << "land on decoding position " << entry.seek_decode_idx << std::endl;
-      break;
+        return landing->decode_idx;
+      LOG_LINE << "A seek to frame " << frame << " landed on an unknown packet" << std::endl;
+      return kLandingUnknown;
     }
-    if (ret != 0)
-      LOG_LINE << "No packet read after a seek to frame " << target << ": "
-               << av_error_string(ret) << std::endl;
+    LOG_LINE << "No packet read after a seek to frame " << frame << ": " << av_error_string(ret)
+             << std::endl;
+    return kLandingUnknown;
+  };
+  int prev_target = -1;
+  for (size_t i = 0; i < index.size(); i++) {
+    int target = index[i].last_keyframe_id;
+    if (target == prev_target)
+      continue;  // last_keyframe_id does not decrease
+    prev_target = target;
+    auto &entry = index[target];
+    entry.seek_decode_idx = entry.is_keyframe ? entry.decode_idx : 0;
+    if (!ask_demuxer)
+      continue;
+    int landing = seek_landing(target);
+    if (landing == kNotSeekable) {
+      LOG_LINE << "Not seekable: seeks are assumed to land on their keyframes" << std::endl;
+      ask_demuxer = false;
+      continue;
+    }
+    if (landing == kLandingUnknown)
+      continue;  // keeps the landing assumed above
+    entry.seek_decode_idx = landing;
+    if (!retry_later_frames || !entry.is_keyframe || landing >= entry.decode_idx)
+      continue;
+    int retry_end = std::min<int>(index.size(), target + 1 + kMaxLaterFramesTried);
+    for (int j = target + 1; j < retry_end && index[j].last_keyframe_id == target; j++) {
+      int retry_landing = seek_landing(j);
+      if (retry_landing == entry.decode_idx) {
+        entry.seek_timestamp = index.SeekTimestamp(j);
+        entry.seek_decode_idx = entry.decode_idx;
+        break;
+      }
+      if (retry_landing < 0 || retry_landing > entry.decode_idx)
+        break;  // failed, or past the keyframe: keep the early landing
+    }
   }
 }
 
@@ -753,7 +784,9 @@ void FramesDecoderBase::BuildIndex() {
   // Packets decoded but not shown (e.g. hidden by an edit list): marked as discarded by the
   // demuxer, or with negative timestamps
   bool has_hidden_packets = false;
-  const AVCodecParameters &codecpar = *ctx_->streams[stream_id_]->codecpar;
+  const AVStream *stream = ctx_->streams[stream_id_];
+  const AVCodecParameters &codecpar = *stream->codecpar;
+  int initial_index_size = avformat_index_get_entries_count(stream);
   int nal_length_size = detail::NalLengthSize(codecpar);
   bool seeks_by_pts = detail::SeeksByPts(*ctx_->iformat);
   // MPEG-4 Part 2 with timestamps in decoding order (AVI): the VOPs tell where a seek can start,
@@ -908,7 +941,6 @@ void FramesDecoderBase::BuildIndex() {
   // An MP4/MOV edit list can end the stream inside its last frame, before the end of the last
   // packet. The demuxer gives the edited end as the stream's duration (the edits from 0, empty
   // ones included), which then caps the end.
-  const AVStream *stream = ctx_->streams[stream_id_];
   bool mov = ctx_->iformat && std::string_view(ctx_->iformat->name).find("mov") == 0;
   if (mov && index_.end_pts != AV_NOPTS_VALUE && stream->duration != AV_NOPTS_VALUE) {
     int64_t edited_end = stream->duration;
@@ -947,8 +979,11 @@ void FramesDecoderBase::BuildIndex() {
       index_[0].seek_timestamp = std::min(index_[0].seek_timestamp, entry.seek_timestamp);
   }
 
-  // For estimating the decoding work; the Reset below restores the demuxer
-  RecordSeekLandings(ctx_, stream_id_, packet_, index_, has_hidden_packets,
+  // Not when reading grows the sample index (fragments): the decoders given this index (SetIndex)
+  // seek with a fresh demuxer, which must land where this one did
+  bool retry_later_frames = mov && avformat_index_get_entries_count(stream) == initial_index_size;
+  // The Reset below restores the demuxer
+  RecordSeekLandings(ctx_, stream_id_, packet_, index_, has_hidden_packets, retry_later_frames,
                      std::move(sync_packets));
 
   // Detect if video has variable frame rate (VFR)
