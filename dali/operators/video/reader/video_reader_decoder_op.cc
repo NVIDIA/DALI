@@ -15,11 +15,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cmath>
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
 #include <exception>
 #include <functional>
+#include <iomanip>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -283,7 +285,12 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
     ValidateSourceArgs(spec);
     bool has_labels = spec.TryGetRepeatedArgument(labels_, "labels");
 
-    video_files_info_ = GetVideoFiles(file_root_, filenames_, has_labels, labels_, file_list_);
+    // An entry whose start equals its end is skipped while parsing, as in the legacy reader,
+    // unless file_list_include_end is set (which the legacy reader doesn't have): then it is
+    // resolved like any other range (see PrepareMetadataImpl).
+    bool include_end = spec.GetArgument<bool>("file_list_include_end");
+    video_files_info_ = GetVideoFiles(file_root_, filenames_, has_labels, labels_, file_list_,
+                                      /*skip_equal_start_end=*/!include_end);
     DALI_ENFORCE(!video_files_info_.empty(), "No files were read.");
 
     if (!file_list_.empty()) {
@@ -491,44 +498,88 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
       const FrameIndex &index = *file_index.index;
       indices_[entry.filename] = file_index.index;  // kept for the reader's lifetime
       int64_t num_frames = index.size();
-      entry.start_frame = 0;
-      entry.end_frame = num_frames;
+      // The range is resolved in 64 bits, and stored in the (int) fields of the entry only once
+      // it is within the frames of the video.
+      int64_t start_frame = 0;
+      int64_t end_frame = num_frames;
       LOG_LINE << "Total frames in video: " << num_frames << std::endl;
       if (entry.start != 0.0f || entry.end != 0.0f) {
         LOG_LINE << "Processing range [" << entry.start << ", " << entry.end
                  << "], file_list_format: " << make_string(file_list_opts_) << std::endl;
         switch (file_list_opts_.format) {
-          case FileListFormat::kFrames:
-            if (entry.start < 0)
-              entry.start = num_frames + entry.start;
-            if (entry.end < 0)
-              entry.end = num_frames + entry.end;
-            entry.start_frame = file_list_opts_.round_start(entry.start);
-            entry.end_frame = file_list_opts_.round_end(entry.end);
+          case FileListFormat::kFrames: {
+            double start = entry.start;
+            double end = entry.end;
+            if (start < 0)
+              start += num_frames;  // Python-like negative index
+            if (end <= 0)
+              end += num_frames;  // Python-like negative index; 0 is the end of the video
+            // The end frame is included also when it is given from the end of the video: with
+            // `-1`, the last frame. For an end of 0, this only goes past the end, which is clamped.
+            if (file_list_opts_.include_end)
+              end += 1;
+            if (start > num_frames) {
+              // 15 significant digits, not make_string's 6: 4294967300 would print as 4.29497e+09,
+              // and a start of 3600.0125 s the same as an end of 3600.008 s.
+              throw std::runtime_error(make_string(
+                  std::setprecision(15), "The start frame ", entry.start,
+                  " of the file_list entry for \"", entry.filename,
+                  "\" is past the end of the video (", num_frames, " frames)."));
+            }
+            // Clamped before the conversion: the values may be too large for an integer.
+            start = std::clamp(start, 0.0, static_cast<double>(num_frames));
+            end = std::clamp(end, 0.0, static_cast<double>(num_frames));
+            start_frame = file_list_opts_.round_start(start);
+            end_frame = file_list_opts_.round_end(end);
             break;
-          case FileListFormat::kTimestamps:
-            entry.start_frame = index.GetFrameIdxByTimestamp(
-                SecondsToTimestamp(index.timebase, entry.start,
-                                   file_list_opts_.should_round_down_start()),
-                file_list_opts_.should_round_down_start());
-            entry.end_frame = index.GetFrameIdxByTimestamp(
-                SecondsToTimestamp(index.timebase, entry.end,
-                                   file_list_opts_.should_round_down_end()),
-                file_list_opts_.should_round_down_end());
+          }
+          case FileListFormat::kTimestamps: {
+            // The times are relative to the first frame. Negative values (and an end of 0, or an
+            // omitted one) count from the end of the video.
+            const bool round_down_start = file_list_opts_.should_round_down_start();
+            const bool round_down_end = file_list_opts_.should_round_down_end();
+            const int64_t video_start = index[0].pts;  // the index is sorted by pts
+            const int64_t video_end = index.EndPts();
+            // Saturated: with pts close to the limits of int64_t, a huge start must still be past
+            // the end, and a huge end must still be clamped to it.
+            int64_t start_ts = av_sat_add64(
+                entry.start < 0 ? video_end : video_start,
+                SecondsToTimestamp(index.timebase, entry.start, round_down_start));
+            const int64_t end_ticks = SecondsToTimestamp(index.timebase, entry.end, round_down_end);
+            int64_t end_ts = av_sat_add64(entry.end <= 0 ? video_end : video_start, end_ticks);
+            // Rounded up whatever the rounding: a start under a tick past the end is past it too.
+            const int64_t start_ts_up = av_sat_add64(
+                entry.start < 0 ? video_end : video_start,
+                SecondsToTimestamp(index.timebase, entry.start, false));
+            if (start_ts_up > video_end) {
+              throw std::runtime_error(make_string(
+                  std::setprecision(15), "The start time ", entry.start,
+                  " s of the file_list entry for \"", entry.filename,
+                  "\" is past the end of the video (",
+                  TimestampToSeconds(index.timebase, video_end - video_start), " s)."));
+            }
+            start_frame = index.GetFrameIdxByTimestamp(start_ts, round_down_start);
+            end_frame = index.GetFrameIdxByTimestamp(end_ts, round_down_end);
+            // end_ticks is rounded, so it matches a frame's pts only when it is a whole number of
+            // ticks. Frames can share that pts, and GetFrameIdxByTimestamp returns the first.
+            const bool end_is_exact =
+                SecondsToTimestamp(index.timebase, entry.end, !round_down_end) == end_ticks;
+            while (file_list_opts_.include_end && end_is_exact && end_frame < num_frames &&
+                   index[end_frame].pts == end_ts) {
+              end_frame++;
+            }
             break;
+          }
           default:
             DALI_FAIL("Invalid file_list_format");
         }
-        LOG_LINE << "Frame range after conversion: [" << entry.start_frame << ", "
-                 << entry.end_frame << "]" << std::endl;
+        LOG_LINE << "Frame range after conversion: [" << start_frame << ", " << end_frame << "]"
+                 << std::endl;
       }
 
-      // The padding (see FramesDecoderBase::HandleBoundary) reflects and clamps within
-      // [start_frame, end_frame), so the range has to be a subset of the frames of the file.
-      // Entries like "-60 10" (a start before the first frame) or "45 60" (an end past the last
-      // one) would otherwise map the padded indices to frames outside of the range.
-      entry.start_frame = std::max<int64_t>(entry.start_frame, 0);
-      entry.end_frame = std::min<int64_t>(entry.end_frame, num_frames);
+      // Within [0, num_frames] already; FramesDecoderBase::HandleBoundary relies on it.
+      entry.start_frame = static_cast<int>(std::clamp<int64_t>(start_frame, 0, num_frames));
+      entry.end_frame = static_cast<int>(std::clamp<int64_t>(end_frame, 0, num_frames));
 
       if (entry.start_frame >= entry.end_frame) {
         DALI_WARN(make_string("Empty frame range [", entry.start_frame, ", ", entry.end_frame,
@@ -1683,8 +1734,22 @@ This option is mutually exclusive with `filenames` and `file_root`.)code",
     .AddOptionalArg("file_list_format",
         R"code(How to interpret start/end values in file_list:
 
-* ``frames``: Use exact frame numbers (0-based). Negative values count from end.
-* ``timestamps``: Use timestamps in seconds.
+* ``frames``: Use exact frame numbers (0-based).
+* ``timestamps``: Use timestamps in seconds, relative to the first frame of the video.
+
+Negative start and end values count from the end of the video, and an end of 0 (or an omitted
+end) is the end of the video. An end past the end of the video is clamped to it. A start past the
+end of the video is an error, and any other range that is empty once rounded (see
+`file_list_rounding`) is skipped with a warning.
+
+An entry whose start equals its end is skipped with a warning, unless `file_list_include_end` is
+set: then it is resolved like any other range.
+In the ``frames`` format, equal whole frame numbers inside the video select that one frame
+(``10 10``, or ``-1 -1`` for the last frame), and fractional ones are rounded as set by
+`file_list_rounding`, so they can select two frames or none. In the ``timestamps`` format, a time
+exactly on the timestamp of a frame (a whole number of ticks of the stream's time base) selects
+every frame with that timestamp, and any other time selects at most one frame, depending on the
+rounding. ``0 0`` reads the whole video, since an end of 0 is the end of the video.
 
 Default: ``timestamps``.)code",
         "timestamps")
@@ -1697,8 +1762,13 @@ Default: ``timestamps``.)code",
 * ``all_down``: Round both down)code",
         "start_down_end_up")
     .AddOptionalArg("file_list_include_end",
-        R"code(If true, include the end frame in the range. Default: true)code",
-        true)
+        R"code(If true, the end frame of a ``file_list`` entry is part of its range. Default: false,
+which makes the end exclusive, as the end of a Python range.
+
+In the ``frames`` format, the range ends at ``end + 1``. In the ``timestamps`` format, every frame
+whose timestamp is exactly ``end`` is included, if there is any (several frames can share a
+timestamp).)code",
+        false)
     .AddOptionalArg<vector<int>>("labels", R"(Labels associated with the files listed in
 `filenames` argument, one per file. If not provided, no labels will be yielded.
 
@@ -1760,7 +1830,7 @@ The ``stride``, ``step``, and ``pad_mode`` arguments are ignored.)code",
 A sequence only needs its last frame to exist, so a sequence of ``sequence_length`` frames with the
 given ``stride`` fits in ``(sequence_length - 1) * stride + 1`` frames. With padding, a sample starts
 at every ``step`` position of the video (or of its ``file_list`` range), so the last ones hold
-fewer frames of the video than ``sequence_length``, as with the legacy ``fn.readers.video``.
+fewer frames of the video than ``sequence_length``.
 
 Not relevant when using ``frames`` argument.)code",
         "none", true)
