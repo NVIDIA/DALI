@@ -66,8 +66,8 @@ struct NumpyFileWrapper {
 namespace detail {
 
 // Validate parsed or cached headers before seeking, mapping, or scheduling payload reads.
-size_t ValidateNumpyPayload(const numpy::HeaderData &header, size_t file_size,
-                            const std::string &filename);
+DLL_PUBLIC size_t ValidateNumpyPayload(const numpy::HeaderData &header, size_t file_size,
+                                       const std::string &filename);
 
 
 class NumpyHeaderCache {

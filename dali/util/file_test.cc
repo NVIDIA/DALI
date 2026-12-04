@@ -14,6 +14,7 @@
 
 #include "dali/util/file.h"
 #include <gtest/gtest.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <limits>
@@ -170,6 +171,57 @@ TEST(MmapedFileStreamTest, RejectsOverflowingRanges) {
   EXPECT_EQ(stream->TellRead(), 8);
   EXPECT_EQ(stream->Get(1), nullptr);
   EXPECT_NE(stream->Get(0), nullptr);
+}
+
+namespace {
+
+// Size() must describe the file the stream reads, which is the one that was opened, even if the
+// path names another file by now. Callers validate their reads against it.
+void TestSizeOfReplacedFile(bool use_odirect) {
+  std::string path = (std::filesystem::temp_directory_path() / "dali-size-test-XXXXXX").string();
+  mode_t old_mask = umask(S_IRWXG | S_IRWXO);  // restrict the temp files to the owner
+  int fd = mkstemp(path.data());
+  umask(old_mask);
+  ASSERT_GE(fd, 0);
+  auto remove_file = AtScopeExit([&] { unlink(path.c_str()); });
+  {
+    auto close_file = AtScopeExit([&] { close(fd); });
+    ASSERT_EQ(write(fd, "opened", 6), 6);
+  }
+  if (use_odirect) {
+    int probe = open(path.c_str(), O_RDONLY | O_DIRECT);
+    if (probe < 0)
+      GTEST_SKIP() << "O_DIRECT is not supported for " << path << ": " << std::strerror(errno);
+    close(probe);
+  }
+
+  auto stream = FileStream::Open(path, {false, false, use_odirect});
+  EXPECT_EQ(stream->Size(), 6u);
+
+  std::string replacement = path + ".new";
+  int new_fd = open(replacement.c_str(), O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+  ASSERT_GE(new_fd, 0);
+  auto remove_replacement = AtScopeExit([&] { unlink(replacement.c_str()); });
+  {
+    auto close_file = AtScopeExit([&] { close(new_fd); });
+    ASSERT_EQ(write(new_fd, "the replacement", 15), 15);
+  }
+  ASSERT_EQ(rename(replacement.c_str(), path.c_str()), 0);
+  struct stat sb;
+  ASSERT_EQ(stat(path.c_str(), &sb), 0);
+  ASSERT_EQ(sb.st_size, 15);
+
+  EXPECT_EQ(stream->Size(), 6u);
+}
+
+}  // namespace
+
+TEST(StdFileStreamTest, SizeOfReplacedFile) {
+  TestSizeOfReplacedFile(false);
+}
+
+TEST(ODirectFileStreamTest, SizeOfReplacedFile) {
+  TestSizeOfReplacedFile(true);
 }
 
 }  // namespace dali
