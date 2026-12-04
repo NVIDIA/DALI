@@ -456,10 +456,10 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   // labelled with the timestamp that the parser passes to the display callback, instead of its
   // packet's: the parser hands the timestamps fed in decoding order out in display order.
   bool labels_from_parser_ = false;
-  // With labels_from_parser_: a copy of the last frame read, which a frame without a picture of its
-  // own (e.g. the not-coded VOP of a DivX packed stream) repeats. Unknown after a flush: such a
-  // frame then takes the next picture shown. Only kept when the index says that such frames may
-  // exist (see ShouldKeepLastFrame).
+  // A copy of the last frame read, which a frame without a picture of its own repeats (e.g. the
+  // not-coded VOP of a DivX packed stream, or, without an index, the frames past the last picture
+  // when the header counts more). Unknown after a flush. With an index, only kept when such frames
+  // may exist (see ShouldKeepLastFrame).
   DeviceBuffer<uint8_t> last_frame_;
   bool has_last_frame_ = false;
 
@@ -493,10 +493,10 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   // Bytes of a frame in the output type
   size_t FrameBytes() const;
 
-  // Whether the frames read are kept in last_frame_: with labels_from_parser_, and only for a
-  // stream that may have frames without pictures. Otherwise a skipped frame needs no color
-  // conversion, a frame read needs no copy, and a buffered frame that is not read is not mapped
-  // (see ShouldBufferPixels).
+  // With an index, whether the frames read are kept in last_frame_: with labels_from_parser_, and
+  // only for a stream that may have frames without pictures. Otherwise a skipped frame needs no
+  // color conversion, a frame read needs no copy, and a buffered frame that is not read is not
+  // mapped (see ShouldBufferPixels).
   bool ShouldKeepLastFrame() const {
     return labels_from_parser_ && index_.may_have_frames_without_pictures;
   }
