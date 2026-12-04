@@ -37,6 +37,13 @@ The following codecs are supported by the Mixed backend only:
 * H.264/AVC
 * H.265/HEVC
 
+An H.264/AVC or H.265/HEVC stream has the frames that a decoder outputs when it decodes the stream
+from its beginning: decoding starts at the first H.264 IDR picture or HEVC IRAP picture, and the
+pictures before it, and the HEVC RASL pictures after it, which refer to pictures before it, are
+left out (for example, those of a capture that starts in the middle of a GOP). An H.264 stream
+without an IDR picture, or an H.265/HEVC stream without an IRAP picture, is read from its first
+frame.
+
 Each output sample is a sequence of frames with shape ``(F, H, W, C)`` where:
 
 * ``F`` is the number of frames in the sequence (can vary between samples)
