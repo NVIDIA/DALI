@@ -29,7 +29,8 @@ import struct
 import tempfile
 import unittest
 import uuid
-from nose_utils import assert_raises
+import warnings
+from nose_utils import assert_raises, assert_warns
 from test_utils import check_output_pattern, get_dali_extra_path
 from nose2.tools import cartesian_params, params
 
@@ -1024,8 +1025,7 @@ def test_reflect_padding_stays_within_file_list_roi(device, pad_mode):
         # (file_list entry, stride, file_list_include_end, effective range)
         ("45 60", 6, False, (45, 50)),  # end past the last frame
         ("-60 10", 5, False, (0, 10)),  # start before the first frame (after wrapping)
-        # file_list_include_end does not add the end frame yet: once it does, this is (0, 11)
-        ("-60 10", 5, True, (0, 10)),
+        ("-60 10", 5, True, (0, 11)),  # the end frame is included
     ],
 )
 def test_reflect_padding_with_range_beyond_the_video(device, pad_mode, case):
@@ -1172,21 +1172,18 @@ def _file_list_reader_pipeline(device, entries, **kwargs):
 
 
 @cartesian_params(devices)
-def test_file_list_range_after_the_video_is_skipped(device):
-    # '60 70' is entirely after the 50 frames of the video: it is empty once clamped, so it is
-    # skipped (with a warning), and the reader only has the samples of the other entry
+def test_file_list_range_after_the_video_raises(device):
+    # '60 70' starts after the 50 frames of the video: that is an error, also beside a valid entry
     p = _file_list_reader_pipeline(device, ["0 60 70", "1 10 14"])
-    p.build()
-    assert p.reader_meta("reader")["epoch_size"] == 1
-    (frame_num,) = p.run()
-    assert [int(x) for x in np.array(frame_num.as_cpu()[0]).flatten()] == [10, 11, 12, 13]
+    with assert_raises(RuntimeError, glob="*past the end of the video*"):
+        p.build()
 
 
 @cartesian_params(devices, [{}, {"pad_mode": "edge"}, {"uniform_sample": True}])
 def test_file_list_with_only_ranges_after_the_video_raises(device, kwargs):
-    # skipped whatever the padding: the message names only that cause
+    # an error whatever the padding
     p = _file_list_reader_pipeline(device, ["0 60 70"], **kwargs)
-    with assert_raises(RuntimeError, glob=SKIPPED_ONE_ENTRY):
+    with assert_raises(RuntimeError, glob="*past the end of the video*"):
         p.build()
 
 
@@ -1303,8 +1300,9 @@ def test_file_list_strided_range_of_a_whole_sequence(device):
 
 @cartesian_params(devices)
 def test_file_list_skipped_and_too_short_ranges_raises(device):
-    # one range after the video (skipped) and two too short: the message counts both causes
-    p = _file_list_reader_pipeline(device, ["0 60 70", "1 10 13", "2 20 22"])
+    # one empty range, which ends before it starts (skipped), and two too short: the message
+    # counts both causes. (A range that starts after the video is an error, not skipped.)
+    p = _file_list_reader_pipeline(device, ["0 30 20", "1 10 13", "2 20 22"])
     with assert_raises(
         RuntimeError,
         glob="*No samples could be built from the input: 1 input file or frame range was skipped"
@@ -1504,7 +1502,7 @@ def test_file_list_timestamps_short_and_empty_ranges(device, case):
     lines = [
         f"{VIDEO_0} 0 1.01 1.03",  # inside frame 24 (1.0 s to 1.0417 s)
         f"{VIDEO_0} 0 1.51 1.56",  # from inside frame 36 to inside frame 37 (1.5417 s to 1.5833 s)
-        f"{VIDEO_0} 0 11.0 12.0",  # after the end of the stream (10 s): always empty
+        f"{VIDEO_0} 0 10.0 12.0",  # at the end of the stream (10 s): always empty
         f"{VIDEO_0} 0 2.0 3.0",  # frames 48 to 71, with any rounding
     ]
     with check_output_pattern(r"Empty frame range \[240, 240\)"):
@@ -1664,7 +1662,8 @@ def test_labels_are_rejected_without_filenames(device, source, labels):
 
 @cartesian_params(devices)
 def test_file_list_timestamps_no_frames_in_any_range(device):
-    list_file = _write_file_list([f"{VIDEO_0} 0 11.0 12.0"])  # after the end of the stream (10 s)
+    # a start at the end of the stream (10 s) is an empty range (a start past it is an error)
+    list_file = _write_file_list([f"{VIDEO_0} 0 10.0 12.0"])
     with assert_raises(RuntimeError, glob=SKIPPED_ONE_ENTRY):
         _file_list_frame_selection(_experimental_reader(device), list_file)
 
@@ -1730,3 +1729,483 @@ def test_padding_emits_a_sample_at_every_remaining_step(device, stride, pad_mode
             **kwargs,
         )
         assert legacy == expected, f"legacy: {legacy}"
+
+
+def _frames_selection(device, *entries, **kwargs):
+    """The frame selection of VIDEO_0 (240 frames, 24 fps, 10 s) for file_list entries in the
+    ``frames`` format (one entry per line: "start end")."""
+    list_file = _write_file_list([f"{VIDEO_0} {i} {entry}" for i, entry in enumerate(entries)])
+    return _file_list_frame_selection(
+        _experimental_reader(device), list_file, file_list_format="frames", **kwargs
+    )
+
+
+def _timestamps_selection(device, *entries, **kwargs):
+    """The same for entries in the ``timestamps`` format, in seconds."""
+    list_file = _write_file_list([f"{VIDEO_0} {i} {entry}" for i, entry in enumerate(entries)])
+    return _file_list_frame_selection(_experimental_reader(device), list_file, **kwargs)
+
+
+@cartesian_params(devices)
+def test_file_list_frames_include_end(device):
+    # the end is exclusive by default
+    assert _frames_selection(device, "5 15") == (10, list(range(5, 15)))
+    assert _frames_selection(device, "5 15", file_list_include_end=True) == (11, list(range(5, 16)))
+
+
+@cartesian_params(devices)
+def test_file_list_start_equal_to_the_end(device):
+    # with file_list_include_end, a whole frame number (or a time exactly on a frame) gives the one
+    # frame at that position, also given from the end of the video (-230 is the frame 10)
+    assert _frames_selection(device, "10 10", file_list_include_end=True) == (1, [10])
+    assert _frames_selection(device, "-230 10", file_list_include_end=True) == (1, [10])
+    assert _frames_selection(device, "-1 -1", file_list_include_end=True) == (1, [239])
+    assert _timestamps_selection(device, "1.0 1.0", file_list_include_end=True) == (1, [24])
+    # an end of 0 is the end of the video, also with a start of 0
+    assert _frames_selection(device, "0 0", file_list_include_end=True) == (240, list(range(240)))
+    # a fractional frame number is rounded like any other range: "10.5 10.5" is [10.5, 11.5]
+    for rounding, expected in [
+        ("start_down_end_up", (2, [10, 11])),
+        ("all_down", (1, [10])),
+        ("all_up", (1, [11])),
+    ]:
+        assert (
+            _frames_selection(
+                device, "10.5 10.5", file_list_include_end=True, file_list_rounding=rounding
+            )
+            == expected
+        ), rounding
+    # ... and can be empty, which skips it (the valid first entry, 0-24 with its end frame, keeps
+    # the dataset non-empty)
+    assert _frames_selection(
+        device,
+        "0 24",
+        "10.5 10.5",
+        file_list_include_end=True,
+        file_list_rounding="start_up_end_down",
+    ) == (25, list(range(25)))
+    # a start at the end of the video is not past it: the range is empty, and skipped
+    assert _frames_selection(device, "0 24", "240 240", file_list_include_end=True) == (
+        25,
+        list(range(25)),
+    )
+    # a start past the end of the video is an error, also when the end is the same
+    with assert_raises(RuntimeError, glob="*past the end of the video*"):
+        _frames_selection(device, "0 24", "300 300", file_list_include_end=True)
+
+
+@cartesian_params(devices)
+def test_file_list_start_equal_to_the_end_is_skipped_without_include_end(device):
+    # as in the legacy reader: the entry is skipped while the list is parsed, on a frame, between
+    # two frames, at 0 and past the end of the video alike
+    expected = (24, list(range(24)))
+    assert _frames_selection(device, "0 24", "10 10") == expected
+    assert _frames_selection(device, "0 24", "10.5 10.5") == expected
+    assert _frames_selection(device, "0 24", "0 0") == expected
+    assert _frames_selection(device, "0 24", "300 300") == expected
+    assert _timestamps_selection(device, "0 1.0", "1.01 1.01") == (24, list(range(24)))
+
+
+@cartesian_params(devices)
+def test_file_list_frames_omitted_or_zero_end_is_the_end_of_the_video(device):
+    expected = (235, list(range(5, 240)))
+    assert _frames_selection(device, "5") == expected
+    assert _frames_selection(device, "5 0") == expected
+
+
+@cartesian_params(devices)
+def test_file_list_frames_negative_end_counts_from_the_end(device):
+    assert _frames_selection(device, "5 -5") == (230, list(range(5, 235)))
+    assert _frames_selection(device, "-10 -5") == (5, list(range(230, 235)))
+    # with file_list_include_end, the end frame counted from the end is included too: -5 is the
+    # frame 235, and -1 the last frame
+    assert _frames_selection(device, "-10 -5", file_list_include_end=True) == (
+        6,
+        list(range(230, 236)),
+    )
+    assert _frames_selection(device, "-10 -1", file_list_include_end=True) == (
+        10,
+        list(range(230, 240)),
+    )
+
+
+@cartesian_params(devices)
+def test_file_list_frames_range_beyond_the_video_is_clamped(device):
+    # an end that does not fit in an int
+    expected = (10, list(range(230, 240)))
+    assert _frames_selection(device, "230 3000000000") == expected
+
+
+@cartesian_params(devices)
+def test_file_list_frames_start_past_the_end_of_the_video(device):
+    # the valid first entry keeps the dataset non-empty: the second one is what fails
+    with assert_raises(RuntimeError, glob="*past the end of the video*"):
+        _frames_selection(device, "0 24", "241 300")
+    # starts that do not fit in 32 bits must not wrap around to a frame inside the video
+    # (4294967300 is 2^32 + 4)
+    # (the message shows the start in full, not as 4.29497e+09)
+    for start in (3000000000, 4294967300):
+        with assert_raises(
+            RuntimeError, glob=f"*start frame {start} of*past the end of the video (240 frames)*"
+        ):
+            _frames_selection(device, "0 24", f"{start} {start + 10}")
+    # a start at the end of the video is an empty range: it is skipped, as the others
+    assert _frames_selection(device, "0 24", "240 300") == (24, list(range(24)))
+
+
+@cartesian_params(devices)
+def test_file_list_timestamps_include_end(device):
+    # 1.0 s and 2.0 s are the frames 24 and 48: the frame at the end is included on request
+    assert _timestamps_selection(device, "1.0 2.0") == (24, list(range(24, 48)))
+    assert _timestamps_selection(device, "1.0 2.0", file_list_include_end=True) == (
+        25,
+        list(range(24, 49)),
+    )
+
+
+@cartesian_params(devices)
+def test_file_list_timestamps_include_end_needs_an_exact_end(device):
+    # 1.99999 s and 2.00001 s are within a tick (1/12288 s) of the frame 48 (2.0 s), so rounding
+    # them to the timebase, up or down respectively, gives its pts: still, no frame is exactly at
+    # the end, and file_list_include_end must not add the frame 48. Both give the frames 24 to 47.
+    expected = (24, list(range(24, 48)))
+    # the end rounded up (the default rounding)
+    assert _timestamps_selection(device, "1.0 1.99999") == expected
+    assert _timestamps_selection(device, "1.0 1.99999", file_list_include_end=True) == expected
+    # the end rounded down
+    kwargs = {"file_list_rounding": "start_up_end_down"}
+    assert _timestamps_selection(device, "1.0 2.00001", **kwargs) == expected
+    assert (
+        _timestamps_selection(device, "1.0 2.00001", file_list_include_end=True, **kwargs)
+        == expected
+    )
+
+
+# MPEG-TS, 65 frames at 24 fps, in which every non-reference picture takes the pts of the frame
+# shown before it: e.g. the frames 12 and 13 are both at 0.5 s from the first frame
+DUPLICATE_PTS_TS = os.path.join(
+    DALI_EXTRA_PATH, "db", "video", "duplicate_pts", "h264_nonref_dup_pts.ts"
+)
+
+
+# H.264: the CPU backend does not decode it
+@cartesian_params(["gpu"])
+def test_file_list_timestamps_include_end_with_frames_that_share_the_end_pts(device):
+    list_file = _write_file_list([f"{DUPLICATE_PTS_TS} 0 0 0.5"])
+    reader = _experimental_reader(device)
+    # the end is exclusive: neither of the frames at 0.5 s
+    assert _file_list_frame_selection(reader, list_file) == (12, list(range(12)))
+    # with file_list_include_end, both of them
+    assert _file_list_frame_selection(reader, list_file, file_list_include_end=True) == (
+        14,
+        list(range(14)),
+    )
+
+
+@cartesian_params(devices)
+def test_file_list_timestamps_omitted_end_is_the_end_of_the_video(device):
+    # 2.5 s is the frame 60, exactly: legacy gives the same
+    list_file = _write_file_list([f"{VIDEO_0} 0 2.5"])
+    experimental = _file_list_frame_selection(_experimental_reader(device), list_file)
+    legacy = _file_list_frame_selection(_legacy_gpu_reader, list_file)
+    assert experimental == legacy == (180, list(range(60, 240)))
+
+
+@cartesian_params(devices)
+def test_file_list_timestamps_negative_values_count_from_the_end(device):
+    # 2 s and 1 s before the end of the video: the frames 192 to 215 (exactly: same as legacy)
+    list_file = _write_file_list([f"{VIDEO_0} 0 -2.0 -1.0"])
+    experimental = _file_list_frame_selection(_experimental_reader(device), list_file)
+    legacy = _file_list_frame_selection(_legacy_gpu_reader, list_file)
+    assert experimental == legacy == (24, list(range(192, 216)))
+    # a negative end, from the start of the video
+    assert _timestamps_selection(device, "0 -9.0") == (24, list(range(24)))
+
+
+@cartesian_params(devices)
+def test_file_list_timestamps_start_past_the_end_of_the_video(device):
+    # `end` is given too, so that the legacy reader checks the start against the duration, which
+    # is what this test compares with (with the end omitted, it checks the start against the
+    # end, and reports another error)
+    list_file = _write_file_list([f"{VIDEO_0} 0 0 1.0", f"{VIDEO_0} 1 10.5 20"])
+    with assert_raises(RuntimeError, glob="*greater than video duration*"):
+        _file_list_frame_selection(_legacy_gpu_reader, list_file)
+    # the message shows the start with enough digits to tell it from the end of the video
+    list_file = _write_file_list([f"{VIDEO_0} 0 0 1.0", f"{VIDEO_0} 1 10.0125 20"])
+    with assert_raises(RuntimeError, glob="*start time 10.0125 s of*past the end of the video*"):
+        _file_list_frame_selection(_experimental_reader(device), list_file)
+
+
+# cfr.avi is H.264, which the CPU backend does not decode
+@cartesian_params(["gpu"], file_list_roundings)
+def test_file_list_timestamps_start_less_than_a_tick_past_the_end(device, rounding):
+    # In AVI, a tick is a whole frame: cfr.avi has 180 frames at 1/60 s, so 3.01 s is less than a
+    # tick past its end (3 s). That is past the end whatever the rounding of the start.
+    avi_file = os.path.join(DALI_EXTRA_PATH, "db", "video", "containers", "avi", "cfr.avi")
+    list_file = _write_file_list([f"{avi_file} 0 0 1.0", f"{avi_file} 1 3.01 4"])
+    with assert_raises(RuntimeError, glob="*past the end of the video*"):
+        _file_list_frame_selection(
+            _experimental_reader(device), list_file, file_list_rounding=rounding
+        )
+
+
+@cartesian_params(devices)
+def test_file_list_timestamps_start_at_the_end_of_the_video_is_skipped(device):
+    # the legacy reader also accepts a start equal to the duration, and gives no samples for it
+    list_file = _write_file_list([f"{VIDEO_0} 0 0 1.0", f"{VIDEO_0} 1 10.0"])
+    experimental = _file_list_frame_selection(_experimental_reader(device), list_file)
+    legacy = _file_list_frame_selection(_legacy_gpu_reader, list_file)
+    assert experimental == legacy == (24, list(range(24)))
+
+
+def _import_av_or_skip():
+    try:
+        import av
+    except ImportError:
+        raise unittest.SkipTest("PyAV (`av`) is required to build the shifted-pts fixture")
+    return av
+
+
+def _make_pts_shifted_copy(src, offset_seconds, tmp_dir):
+    """Remuxes (without encoding) the video stream of `src` into an MP4 file in `tmp_dir`, with
+    all the timestamps shifted by `offset_seconds`; returns the path of the new file."""
+    av = _import_av_or_skip()
+    dst = os.path.join(tmp_dir, "shifted.mp4")
+    with av.open(src) as inp, av.open(dst, mode="w", format="mp4") as out:
+        in_stream = inp.streams.video[0]
+        out_stream = out.add_stream(
+            codec_name=in_stream.codec_context.name, rate=in_stream.average_rate
+        )
+        # PyAV <= 13.0.0 refuses to set the extradata of an encoder context, even to None
+        if in_stream.codec_context.extradata:
+            out_stream.codec_context.extradata = in_stream.codec_context.extradata
+        out_stream.codec_context.width = in_stream.codec_context.width
+        out_stream.codec_context.height = in_stream.codec_context.height
+        out_stream.codec_context.pix_fmt = in_stream.codec_context.pix_fmt
+        out_stream.codec_context.time_base = in_stream.time_base
+        offset = int(round(offset_seconds / in_stream.time_base))
+        for packet in inp.demux(in_stream):
+            if packet.dts is None:  # the flush packet of the demuxer
+                continue
+            packet.pts += offset
+            packet.dts += offset
+            packet.stream = out_stream
+            out.mux(packet)
+    with av.open(dst) as check:
+        stream = check.streams.video[0]
+        first_pts = min(p.pts for p in check.demux(stream) if p.pts is not None)
+        assert float(first_pts * stream.time_base) >= offset_seconds - 0.01, "no shifted pts"
+    return dst
+
+
+@cartesian_params(devices)
+def test_file_list_timestamps_are_relative_to_the_first_frame(device):
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        shifted = _make_pts_shifted_copy(CFR_VP9_60FPS_FILE, 1.0, tmp_dir)
+        # 0.21 s and 0.49 s after the first frame are between frames (12.6 and 29.4 at 60 fps):
+        # with the end rounded down and the start up, the frames 13 to 28. The legacy reader
+        # rounds like that.
+        list_file = _write_file_list([f"{shifted} 0 0.21 0.49"])
+        experimental = _file_list_frame_selection(
+            _experimental_reader(device), list_file, file_list_rounding="start_up_end_down"
+        )
+        legacy = _file_list_frame_selection(_legacy_gpu_reader, list_file)
+        assert experimental == legacy == (16, list(range(13, 29)))
+        # a negative start counts back from the end of the stream, whatever its first pts is:
+        # 0.29 s before the end of the 50 frames is the frame 32.6, rounded down for the default
+        # rounding (33 would be the result of rounding up)
+        negative_list = _write_file_list([f"{shifted} 0 -0.29"])
+        negative = _file_list_frame_selection(_experimental_reader(device), negative_list)
+        assert negative == (18, list(range(32, 50))), f"experimental: {negative}"
+
+
+def _quiet(call, *args, **kwargs):
+    # Records (not filters) the warnings: DALI emits them under its own "default" filter.
+    with warnings.catch_warnings(record=True):
+        return call(*args, **kwargs)
+
+
+def _build_reader(device, **kwargs):
+    @pipeline_def(batch_size=1, num_threads=2, device_id=0, prefetch_queue_depth=1)
+    def pipe():
+        return fn.experimental.readers.video(
+            device=device, filenames=[VIDEO_0], sequence_length=3, name="reader", **kwargs
+        )
+
+    p = _quiet(pipe)  # the legacy arguments warn when the reader is created
+    p.build()
+    return p
+
+
+@cartesian_params(devices)
+def test_legacy_pad_sequences_maps_to_pad_mode(device):
+    # a 7-frame range with sequence_length=5: the second sample holds 2 frames and 3 padded ones
+    list_file = _write_file_list([f"{VIDEO_0} 0 0 7"])
+    kwargs = dict(file_list=list_file, file_list_format="frames", sequence_length=5)
+    alias = _quiet(_collect_samples, _experimental_reader(device), pad_sequences=True, **kwargs)
+    explicit = _collect_samples(_experimental_reader(device), pad_mode="constant", **kwargs)
+    assert alias == explicit, f"pad_sequences {alias}, pad_mode {explicit}"
+    # False is no padding: the incomplete sequence is dropped
+    no_padding = _quiet(
+        _collect_samples, _experimental_reader(device), pad_sequences=False, **kwargs
+    )
+    assert no_padding == (1, [(0, 0, 5)]), f"{no_padding}"
+
+
+@cartesian_params(devices)
+def test_legacy_file_list_frame_num_maps_to_file_list_format(device):
+    list_file = _write_file_list([f"{VIDEO_0} 0 12 36"])
+    legacy_arg = _quiet(
+        _file_list_frame_selection,
+        _experimental_reader(device),
+        list_file,
+        file_list_frame_num=True,
+    )
+    explicit = _frames_selection(device, "12 36")
+    assert legacy_arg == explicit == (24, list(range(12, 36)))
+    # False is timestamps: 12 s is after the end of the 10 s of the video
+    with assert_raises(RuntimeError, glob="*past the end of the video*"):
+        _quiet(
+            _file_list_frame_selection,
+            _experimental_reader(device),
+            list_file,
+            file_list_frame_num=False,
+        )
+
+
+@cartesian_params(devices)
+def test_legacy_file_list_include_preceding_frame_maps_to_rounding(device):
+    # 0.21 s and 0.61 s are between the frames (5.04 and 14.64 at 24 fps)
+    list_file = _write_file_list([f"{VIDEO_0} 0 0.21 0.61"])
+    results = {}
+    for include_preceding, rounding in ((True, "start_down_end_up"), (False, "start_up_end_down")):
+        alias = _quiet(
+            _file_list_frame_selection,
+            _experimental_reader(device),
+            list_file,
+            file_list_include_preceding_frame=include_preceding,
+        )
+        explicit = _file_list_frame_selection(
+            _experimental_reader(device), list_file, file_list_rounding=rounding
+        )
+        assert alias == explicit, f"{include_preceding}: {alias}, {explicit}"
+        results[include_preceding] = alias
+    # the argument does change the selection with these times
+    assert results[True][0] > results[False][0], results
+    # whole frame numbers are not rounded, so it does not change them: with both legacy arguments,
+    # as legacy code passes them
+    frames_list = _write_file_list([f"{VIDEO_0} 0 12 36"])
+    legacy_kwargs = dict(file_list_frame_num=True, file_list_include_preceding_frame=False)
+    aliases = _quiet(
+        _file_list_frame_selection, _experimental_reader(device), frames_list, **legacy_kwargs
+    )
+    assert aliases == (24, list(range(12, 36))), f"{aliases}"
+
+
+def test_uint8_output_divided_by_255_matches_legacy_normalized_float():
+    # The replacement of the legacy dtype=FLOAT, normalized=True (see the operator docs): it is
+    # equal up to the 8-bit rounding, once the legacy output (which is not clamped) is clamped to
+    # [0, 1]. The video is not tagged as BT.709, so both readers use the same color matrix.
+    # Unlike the first ones, the first frames of this clip are bright, with saturated and black
+    # pixels, so the whole range of values is compared.
+    video = sorted(VIDEO_FILES)[3]
+    batch_size, sequence_length = 2, 4
+
+    @pipeline_def(batch_size=batch_size, num_threads=2, device_id=0)
+    def pipe():
+        legacy = fn.readers.video(
+            device="gpu",
+            filenames=[video],
+            sequence_length=sequence_length,
+            dtype=types.FLOAT,
+            normalized=True,
+        )
+        experimental = fn.experimental.readers.video(
+            device="gpu", filenames=[video], sequence_length=sequence_length
+        )
+        return legacy, experimental
+
+    p = pipe()
+    p.build()
+    means, maxima = [], []
+    for _ in range(3):
+        legacy, experimental = p.run()
+        for i in range(batch_size):
+            legacy_sample = np.clip(np.array(legacy.as_cpu()[i]), 0, 1)
+            experimental_sample = np.array(experimental.as_cpu()[i])
+            assert experimental_sample.dtype == np.uint8
+            np.testing.assert_allclose(
+                experimental_sample / 255, legacy_sample, rtol=0, atol=0.5 / 255 + 1e-6
+            )
+            means.append(legacy_sample.mean())
+            maxima.append(legacy_sample.max())
+    # not a comparison of dark frames
+    assert min(means) > 0.1 and max(maxima) > 0.95, f"means {means}, maxima {maxima}"
+
+
+@cartesian_params(
+    devices,
+    [
+        dict(pad_sequences=True, pad_mode="constant"),
+        dict(file_list_frame_num=True, file_list_format="frames"),
+        dict(file_list_include_preceding_frame=True, file_list_rounding="all_up"),
+    ],
+)
+def test_legacy_argument_conflicts_with_its_replacement(device, conflict):
+    # also without a file_list
+    with assert_raises(RuntimeError, glob="*cannot be used together*"):
+        _build_reader(device, **conflict)
+
+
+@cartesian_params(devices, ["file_list_format", "file_list_rounding"])
+def test_invalid_file_list_options_are_rejected_without_a_file_list(device, name):
+    with assert_raises(RuntimeError, glob=f"*Invalid {name}*"):
+        _build_reader(device, **{name: "bogus"})
+
+
+@cartesian_params(
+    devices,
+    [
+        ("pad_sequences", False),
+        ("file_list_frame_num", False),
+        ("file_list_include_preceding_frame", True),
+        ("skip_vfr_check", True),
+        ("channels", 3),
+        ("additional_decode_surfaces", 2),
+    ],
+)
+def test_legacy_arguments_warn_with_their_name(device, legacy_arg):
+    name, value = legacy_arg
+
+    @pipeline_def(batch_size=1, num_threads=2, device_id=0)
+    def pipe():
+        return fn.experimental.readers.video(
+            device=device, filenames=[VIDEO_0], sequence_length=3, **{name: value}
+        )
+
+    with assert_warns(DeprecationWarning, glob=f"*{name}*"):
+        pipe()
+
+
+@cartesian_params(devices)
+def test_legacy_arguments_in_dynamic_mode(device):
+    list_file = _write_file_list([f"{VIDEO_0} 0 12 36"])
+
+    def read():
+        reader = ndd.experimental.readers.Video(
+            device=device,
+            file_list=list_file,
+            file_list_frame_num=True,
+            file_list_include_preceding_frame=False,
+            pad_sequences=False,
+            skip_vfr_check=True,
+            sequence_length=24,
+            enable_frame_num=True,
+        )
+        return list(reader.next_epoch())
+
+    samples = _quiet(read)
+    assert len(samples) == 1, f"{len(samples)} samples"
+    _, label, frame_num = samples[0]
+    assert np.array(label.evaluate().cpu()).flatten().tolist() == [0]
+    assert np.array(frame_num.evaluate().cpu()).flatten().tolist() == [12]

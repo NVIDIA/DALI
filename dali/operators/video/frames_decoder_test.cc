@@ -2712,6 +2712,28 @@ TEST(VideoUtilsGetVideoFilesTest, FileListTimesAreParsedAsDoubles) {
   EXPECT_EQ(files[1].end, 16777219.0);
 }
 
+TEST(VideoUtilsGetVideoFilesTest, EqualStartAndEndAreSkippedOnlyOnRequest) {
+  char path[] = "/tmp/file_list_equal_start_end_XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  auto remove_list = AtScopeExit([&] { std::remove(path); });
+  {
+    std::ofstream list(path);
+    list << "video.mp4 0 10 10\nvideo.mp4 1 10 20\n";
+  }
+  // the legacy reader skips the first entry while parsing the list
+  auto legacy = GetVideoFiles("", {}, false, {}, path);
+  ASSERT_EQ(legacy.size(), 1u);
+  EXPECT_EQ(legacy[0].label, 1);
+  // the experimental one keeps it
+  auto files = GetVideoFiles("", {}, false, {}, path, false);
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[0].start, 10.0);
+  EXPECT_EQ(files[0].end, 10.0);
+  EXPECT_EQ(files[1].label, 1);
+}
+
 TEST(VideoUtilsSecondsToTimestampTest, SaturatesOutOfRangeTimes) {
   AVRational timebase{1, 90000};
   const int64_t kMax = int64_t(1) << 62;
