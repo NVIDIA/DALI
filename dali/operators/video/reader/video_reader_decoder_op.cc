@@ -265,6 +265,64 @@ static void ValidateSourceArgs(const OpSpec &spec) {
   }
 }
 
+static boundary::BoundaryType GetReaderBoundaryType(const OpSpec &spec) {
+  if (spec.HasArgument("pad_sequences")) {
+    DALI_ENFORCE(!spec.HasArgument("pad_mode"),
+                 "The legacy argument `pad_sequences` cannot be used together with `pad_mode`. "
+                 "Use `pad_mode` only.");
+    return spec.GetArgument<bool>("pad_sequences") ? boundary::BoundaryType::CONSTANT
+                                                    : boundary::BoundaryType::ISOLATED;
+  }
+  return GetBoundaryType(spec);
+}
+
+// Validated also without a file_list, so a typo in an option is an error.
+static FileListOptions GetFileListOptions(const OpSpec &spec) {
+  FileListOptions opts;
+
+  if (spec.HasArgument("file_list_frame_num")) {
+    DALI_ENFORCE(!spec.HasArgument("file_list_format"),
+                 "The legacy argument `file_list_frame_num` cannot be used together with "
+                 "`file_list_format`. Use `file_list_format` only.");
+    opts.format = spec.GetArgument<bool>("file_list_frame_num") ? FileListFormat::kFrames
+                                                                : FileListFormat::kTimestamps;
+  } else {
+    auto format_str = spec.GetArgument<std::string>("file_list_format");
+    if (format_str == "frames") {
+      opts.format = FileListFormat::kFrames;
+    } else if (format_str == "timestamps") {
+      opts.format = FileListFormat::kTimestamps;
+    } else {
+      DALI_FAIL(make_string("Invalid file_list_format: ", format_str));
+    }
+  }
+
+  if (spec.HasArgument("file_list_include_preceding_frame")) {
+    DALI_ENFORCE(!spec.HasArgument("file_list_rounding"),
+                 "The legacy argument `file_list_include_preceding_frame` cannot be used together "
+                 "with `file_list_rounding`. Use `file_list_rounding` only.");
+    opts.rounding = spec.GetArgument<bool>("file_list_include_preceding_frame")
+                        ? FileListRounding::kStartDownEndUp
+                        : FileListRounding::kStartUpEndDown;
+  } else {
+    auto rounding_str = spec.GetArgument<std::string>("file_list_rounding");
+    if (rounding_str == "start_down_end_up") {
+      opts.rounding = FileListRounding::kStartDownEndUp;
+    } else if (rounding_str == "start_up_end_down") {
+      opts.rounding = FileListRounding::kStartUpEndDown;
+    } else if (rounding_str == "all_up") {
+      opts.rounding = FileListRounding::kAllUp;
+    } else if (rounding_str == "all_down") {
+      opts.rounding = FileListRounding::kAllDown;
+    } else {
+      DALI_FAIL(make_string("Invalid file_list_rounding: ", rounding_str));
+    }
+  }
+
+  opts.include_end = spec.GetArgument<bool>("file_list_include_end");
+  return opts;
+}
+
 template <typename Backend, typename FramesDecoderImpl, typename Sample = VideoSample<Backend>>
 class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
  public:
@@ -277,7 +335,7 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
         stride_(spec.GetArgument<int>("stride")),
         step_(spec.GetArgument<int>("step")),
         image_type_(spec.GetArgument<DALIImageType>("image_type")),
-        boundary_type_(GetBoundaryType(spec)),
+        boundary_type_(GetReaderBoundaryType(spec)),
         uniform_sample_(spec.GetArgument<bool>("uniform_sample")),
         num_threads_(std::max(1, spec.GetArgument<int>("num_threads"))) {
     ValidateSourceArgs(spec);
@@ -286,31 +344,7 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
     video_files_info_ = GetVideoFiles(file_root_, filenames_, has_labels, labels_, file_list_);
     DALI_ENFORCE(!video_files_info_.empty(), "No files were read.");
 
-    if (!file_list_.empty()) {
-      auto format_str = spec.GetArgument<std::string>("file_list_format");
-      if (format_str == "frames") {
-        file_list_opts_.format = FileListFormat::kFrames;
-      } else if (format_str == "timestamps") {
-        file_list_opts_.format = FileListFormat::kTimestamps;
-      } else {
-        DALI_FAIL(make_string("Invalid file_list_format: ", format_str));
-      }
-
-      auto rounding_str = spec.GetArgument<std::string>("file_list_rounding");
-      if (rounding_str == "start_down_end_up") {
-        file_list_opts_.rounding = FileListRounding::kStartDownEndUp;
-      } else if (rounding_str == "start_up_end_down") {
-        file_list_opts_.rounding = FileListRounding::kStartUpEndDown;
-      } else if (rounding_str == "all_up") {
-        file_list_opts_.rounding = FileListRounding::kAllUp;
-      } else if (rounding_str == "all_down") {
-        file_list_opts_.rounding = FileListRounding::kAllDown;
-      } else {
-        DALI_FAIL(make_string("Invalid file_list_rounding: ", rounding_str));
-      }
-
-      file_list_opts_.include_end = spec.GetArgument<bool>("file_list_include_end");
-    }
+    file_list_opts_ = GetFileListOptions(spec);
 
     // Both feed the default step (stride_ * sequence_len_); zero would make the sample loop in
     // PrepareMetadataImpl never advance.
@@ -708,7 +742,7 @@ class VideoReaderDecoder
       : Base(spec),
         frame_num_policy_(ParseFrameNumPolicy(spec.GetArgument<std::string>("enable_frame_num"))),
         has_timestamps_(spec.GetArgument<bool>("enable_timestamps")),
-        boundary_type_(GetBoundaryType(spec)),
+        boundary_type_(GetReaderBoundaryType(spec)),
         image_type_(spec.GetArgument<DALIImageType>("image_type")) {
     // before InitLoader, which indexes every file unless lazy_init is set
     int num_decoders = spec.GetArgument<int>("num_decoders");
@@ -1643,6 +1677,31 @@ The outputs of the operator are: video, [labels], [frame_num], [timestamps].
   * ``"sequence"``: Frame index of each decoded frame, shape ``(F,)``. Padded frames (e.g. when
     using ``pad_mode='constant'``) have index ``-1``.
 * ``timestamps``: Time in seconds of each frame in the sequence. Only available when ``enable_timestamps=True``.
+
+The ``video`` output is ``uint8``.
+
+Differences from ``fn.readers.video`` (whose other arguments are accepted as deprecated aliases,
+see below):
+
+* There is no ``dtype`` or ``normalized`` argument.
+  ``video / 255`` gives values in ``[0, 1]``, and ``fn.cast(video, dtype=types.FLOAT)`` values in
+  ``[0, 255]``. With ``device='gpu'``, they match the legacy ``FLOAT`` output up to 8-bit
+  rounding (at most 0.5/255 for normalized output), except that the legacy output was not clamped
+  to that range. The CPU backend converts the colors with FFmpeg, so its output can differ from
+  the legacy one by a few levels.
+* The default of `file_list_rounding` is not the legacy default (see `file_list_rounding`).
+* Videos tagged as BT.709 are converted to RGB with the BT.709 matrix; the legacy reader used
+  BT.601 for all videos.
+* The number of frames of a video is the number of frames in its stream. The legacy reader
+  computed it from the duration and the frame rate, so the epoch size can differ for files whose
+  duration does not match their frames.
+* Explicitly passed empty ``filenames``, ``file_root`` or ``file_list``, and ``labels=[]``, are
+  errors. Omit the argument instead, or pass ``labels=list(range(len(filenames)))``.
+* With ``device='gpu'``, the frames have the size of the picture in the stream. The legacy reader
+  used the size declared by the container, which differs when the stream crops the picture.
+* With ``device='gpu'``, this operator decodes with several decoders by default, and decodes
+  batches ahead (see `num_decoders`), so it uses more GPU memory than the legacy reader, which used
+  a single decoder. Pass ``num_decoders=1`` to use less.
 )code")
     .NumInput(0)
     .OutputFn([](const OpSpec &spec) {
@@ -1683,7 +1742,8 @@ This option is mutually exclusive with `filenames` and `file_root`.)code",
     .AddOptionalArg("file_list_format",
         R"code(How to interpret start/end values in file_list:
 
-* ``frames``: Use exact frame numbers (0-based). Negative values count from end.
+* ``frames``: Use exact frame numbers (0-based). Negative values count from end. A fractional
+  frame number is rounded according to `file_list_rounding`.
 * ``timestamps``: Use timestamps in seconds.
 
 Default: ``timestamps``.)code",
@@ -1694,7 +1754,11 @@ Default: ``timestamps``.)code",
 * ``start_down_end_up`` (default): Round start down and end up
 * ``start_up_end_down``: Round start up and end down
 * ``all_up``: Round both up
-* ``all_down``: Round both down)code",
+* ``all_down``: Round both down
+
+The legacy reader defaults to ``start_up_end_down`` (``file_list_include_preceding_frame=False``)
+and truncates fractional ``frames`` values (``all_down``). Pass
+``file_list_rounding='start_up_end_down'`` to select the frames of the legacy default.)code",
         "start_down_end_up")
     .AddOptionalArg("file_list_include_end",
         R"code(If true, include the end frame in the range. Default: true)code",
@@ -1764,6 +1828,42 @@ fewer frames of the video than ``sequence_length``, as with the legacy ``fn.read
 
 Not relevant when using ``frames`` argument.)code",
         "none", true)
+    .AddOptionalArg("pad_sequences",
+        R"code(Allows creation of incomplete sequences if there is an insufficient number
+of frames at the very end of the video.)code", false)
+    .DeprecateArg("pad_sequences", "2.6", false,
+        R"code(Use `pad_mode` instead: ``pad_sequences=True`` is ``pad_mode='constant'``, and
+``pad_sequences=False`` is ``pad_mode='none'``.)code")
+    .AddOptionalArg("file_list_frame_num",
+        R"code(Interpret the start and end values of `file_list` as frame numbers, not as
+timestamps.)code", false)
+    .DeprecateArg("file_list_frame_num", "2.6", false,
+        R"code(Use `file_list_format` instead: ``file_list_frame_num=True`` is
+``file_list_format='frames'``, and ``False`` is ``file_list_format='timestamps'``.)code")
+    .AddOptionalArg<bool>("file_list_include_preceding_frame",
+        R"code(Changes how the start and end timestamps of `file_list` are translated to frame
+numbers.)code", nullptr)
+    .DeprecateArg("file_list_include_preceding_frame", "2.6", false,
+        R"code(Use `file_list_rounding` instead: ``file_list_include_preceding_frame=True`` is
+``file_list_rounding='start_down_end_up'``, and ``False`` is ``'start_up_end_down'``. Leaving both
+out is not ``False`` (see `file_list_rounding`).
+The legacy reader computes the frame numbers in single precision,
+so for a time that is exactly the time of a frame, the frame that this operator selects can differ
+from the legacy one by one.)code")
+    .AddOptionalArg("skip_vfr_check", R"code(Skips the check for variable frame rate videos.)code",
+                    false)
+    .DeprecateArg("skip_vfr_check", "2.6", true,
+        R"code(The argument `skip_vfr_check` has no effect: this operator reads variable frame
+rate videos.)code")
+    .AddOptionalArg("channels", R"code(Number of channels.)code", 3)
+    .DeprecateArg("channels", "2.6", true,
+        R"code(The argument `channels` has no effect: the output always has 3 channels (see
+`image_type`).)code")
+    .AddOptionalArg("additional_decode_surfaces",
+        R"code(Additional decode surfaces to use beyond the minimum required.)code", 2)
+    .DeprecateArg("additional_decode_surfaces", "2.6", true,
+        R"code(The argument `additional_decode_surfaces` has no effect: this operator manages the
+decode surfaces itself (see `num_decoders`).)code")
     .AddOptionalArg("fill_value",
                     R"code(Value(s) used to pad missing frames when ``pad_mode='constant'``.
 
