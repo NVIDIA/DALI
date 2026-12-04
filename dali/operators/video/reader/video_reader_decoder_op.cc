@@ -1616,6 +1616,14 @@ The following codecs are supported by the GPU backend only:
 * H.264/AVC
 * H.265/HEVC
 
+An H.264/AVC or H.265/HEVC stream has the frames that a decoder outputs when it decodes the stream
+from its beginning: decoding starts at the first H.264 IDR picture or HEVC IRAP picture, and the
+pictures before it, and the HEVC RASL pictures after it, which refer to pictures before it, are
+left out (for example, those of a capture that starts in the middle of a GOP). An H.264 stream
+without an IDR picture is read from its first frame if that frame is a keyframe shown before all
+the others (which AVI timestamps, in decoding order, do not tell); otherwise indexing it raises an
+error. An H.265/HEVC stream without an IRAP picture is read from its first frame.
+
 The samples of a batch are decoded in parallel by several decoders, see `num_decoders`.
 Consecutive samples of one file that can be decoded without seeking are decoded by the same
 decoder, one after another. Every decoder has its own frame buffers, so the memory used grows with

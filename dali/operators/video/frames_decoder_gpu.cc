@@ -796,6 +796,7 @@ void FramesDecoderGpu::InitGpuParser() {
   nvdecode_state_ = std::make_unique<NvDecodeState>();
   nvdecode_state_->stream = stream_;
   labels_from_parser_ = HasDecodeOrderTimestamps();
+  nal_length_size_ = detail::NalLengthSize(*codec_params_);
 
   InitBitStreamFilter(bsfc_);
 
@@ -1200,6 +1201,23 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   return true;
 }
 
+void FramesDecoderGpu::SendParameterSets() {
+  auto codec_id = codec_params_->codec_id;
+  if (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC)
+    ParseParameterSets(detail::ParameterSets(*packet_, codec_id, nal_length_size_));
+}
+
+void FramesDecoderGpu::ParseParameterSets(const std::vector<uint8_t> &parameter_sets) {
+  if (parameter_sets.empty())
+    return;
+  // In Annex B already, and without a picture: no label, and no decode callback
+  CUVIDSOURCEDATAPACKET *packet = &nvdecode_state_->packet;
+  memset(packet, 0, sizeof(CUVIDSOURCEDATAPACKET));
+  packet->payload = parameter_sets.data();
+  packet->payload_size = parameter_sets.size();
+  ParseVideoData(packet);
+}
+
 void FramesDecoderGpu::ThrowNoPicture() {
   bool in_index = next_frame_idx_ >= 0 && next_frame_idx_ < NumFrames();
   throw std::runtime_error(make_string(
@@ -1224,6 +1242,17 @@ void FramesDecoderGpu::ParseVideoData(CUVIDSOURCEDATAPACKET *packet) {
 
 bool FramesDecoderGpu::SendFrameToParser() {
   if (packet_->stream_index != stream_id_) {
+    return false;
+  }
+
+  // Packets that the index leaves out refer to pictures that are not in the stream (see
+  // FramesDecoderBase::BuildIndex). They are not sent to the parser: it may not call the decode
+  // callback for them, and the labels of the pictures would no longer follow their packets. Being
+  // left out is a property of the packet, wherever decoding starts or a seek lands. Their parameter
+  // sets are sent, as the pictures after them may need them.
+  if (HasIndex() && index_.IsLeftOut(detail::PacketKey(*packet_))) {
+    LOG_LINE << "Skipping packet " << packet_->pts << ", left out of the index" << std::endl;
+    SendParameterSets();
     return false;
   }
 
