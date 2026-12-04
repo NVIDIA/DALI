@@ -170,9 +170,17 @@ struct NvDecodeState {
  * keeps the flag of the frame that it held before.
  */
 struct BufferedFrame {
+  // The pts_ of an empty slot. A frame can have any other timestamp, negative ones included (e.g.
+  // before the wrap of MPEG-TS timestamps, which libavformat makes negative).
+  static constexpr int64_t kEmpty = AV_NOPTS_VALUE;
+
   DeviceBuffer<uint8_t> frame_;  // may be empty when the slot keeps no frame data
-  int64_t pts_ = -1;             // -1: the slot is empty
+  int64_t pts_ = kEmpty;
   bool has_data_ = false;        // false: the frame is never read with its data, only pts_ is kept
+
+  bool IsEmpty() const {
+    return pts_ == kEmpty;
+  }
 
   /** @brief Takes a frame in, with no pixels yet (see MarkPixelsValid). */
   void SetTimestamp(int64_t pts) {
@@ -187,7 +195,7 @@ struct BufferedFrame {
 
   /** @brief Empties the slot. It keeps frame_ for the next frame. */
   void Clear() {
-    pts_ = -1;
+    pts_ = kEmpty;
     has_data_ = false;
   }
 };

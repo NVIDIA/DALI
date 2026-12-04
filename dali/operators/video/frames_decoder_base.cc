@@ -753,7 +753,12 @@ void FramesDecoderBase::BuildIndex() {
   // Packets decoded but not shown (e.g. hidden by an edit list): marked as discarded by the
   // demuxer, or with negative timestamps
   bool has_hidden_packets = false;
-  const AVCodecParameters &codecpar = *ctx_->streams[stream_id_]->codecpar;
+  const AVStream *stream = ctx_->streams[stream_id_];
+  const AVCodecParameters &codecpar = *stream->codecpar;
+  // Timestamps that wrap around (e.g. 33 bits in MPEG-TS and MPEG-PS, 32 in FLV). libavformat
+  // corrects one wrap: a stream that starts less than 60 s before it gets negative timestamps up to
+  // the wrap. Those are frames like any other, not hidden ones.
+  bool wrapping_timestamps = stream->pts_wrap_bits < 63;
   int nal_length_size = detail::NalLengthSize(codecpar);
   bool seeks_by_pts = detail::SeeksByPts(*ctx_->iformat);
   // MPEG-4 Part 2 with timestamps in decoding order (AVI): the VOPs tell where a seek can start,
@@ -837,7 +842,9 @@ void FramesDecoderBase::BuildIndex() {
                                ? entry.pts
                                : std::min(packet->dts, entry.pts);
 
-    if (entry.pts < 0) {
+    // Negative timestamps of a stream that does not wrap are hidden: before the start of an MP4
+    // edit list
+    if (entry.pts < 0 && !wrapping_timestamps) {
       LOG_LINE << "Negative timestamp: " << entry.pts << ", skipping" << std::endl;
       has_hidden_packets = true;
       continue;
@@ -908,7 +915,6 @@ void FramesDecoderBase::BuildIndex() {
   // An MP4/MOV edit list can end the stream inside its last frame, before the end of the last
   // packet. The demuxer gives the edited end as the stream's duration (the edits from 0, empty
   // ones included), which then caps the end.
-  const AVStream *stream = ctx_->streams[stream_id_];
   bool mov = ctx_->iformat && std::string_view(ctx_->iformat->name).find("mov") == 0;
   if (mov && index_.end_pts != AV_NOPTS_VALUE && stream->duration != AV_NOPTS_VALUE) {
     int64_t edited_end = stream->duration;
