@@ -1,4 +1,4 @@
-# Copyright (c) 2020-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -1989,6 +1989,7 @@ excluded_methods = [
     "experimental.inputs.video",  # Input batch_size of inputs.video is always 1 and output
     # batch_size varies and is tested in this operator's test.
     "experimental.readers.video",  # readers do not support variable batch size yet
+    "experimental.readers.video_resize",  # readers do not support variable batch size yet
     "experimental.audio_resample",  # Alias of audio_resample (already tested)
     "experimental.readers.fits",  # readers do not support variable batch size yet
     "plugin.video.decoder",  # plugin not yet tested
