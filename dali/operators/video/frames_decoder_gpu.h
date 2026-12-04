@@ -555,6 +555,9 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
 
   bool ReadNextFrameWithIndex(uint8_t *data);
 
+  // The frame read (next_frame_idx_) gets no picture from the decoder
+  [[noreturn]] void ThrowNoPicture();
+
   bool ReadNextFrameWithoutIndex(uint8_t *data);
 
   bool SendFrameToParser();

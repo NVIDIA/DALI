@@ -357,6 +357,16 @@ def test_video_no_timestamps_in_first_packets_input():
         os.remove(path)
 
 
+def test_video_no_picture_error():
+    """An H.264 stream cut before its first IDR picture: NVDEC outputs 2 pictures fewer than the
+    42 indexed frames. Reading them raises an error instead of returning blank or stale frames."""
+    skip_if_m60()
+    path = f"{get_dali_extra_path()}/db/video/mpegts/test_1_mid_gop.ts"
+    for op in (GpuVideoOp.READER, GpuVideoOp.DECODER):
+        with assert_raises(RuntimeError, regex="Frame [0-9]+ .* was not decoded"):
+            read_video_gpu(path, 42, op)
+
+
 @params(
     "crop_left=64:crop_top=8",
     "crop_left=16:crop_right=16:crop_top=8:crop_bottom=8",
