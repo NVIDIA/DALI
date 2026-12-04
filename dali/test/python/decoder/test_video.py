@@ -404,6 +404,9 @@ def test_video_left_top_crop(crop_options):
     # NVDEC decodes VP9 from 128x128 on
     ("libvpx-vp9", "webm", 161, 129),
     ("mpeg4", "avi", 65, 37),
+    # NVDEC's VP8 parser reports these heights rounded down to even
+    ("libvpx", "webm", 64, 37),
+    ("libvpx", "webm", 66, 37),
 )
 def test_video_odd_size(codec, container_format, width, height):
     """Odd widths and heights get the right colors (see ConvertVideoColorSpace), and nothing is
@@ -428,6 +431,18 @@ def test_video_odd_size(codec, container_format, width, height):
             }
             for region, (error, bound) in regions.items():
                 assert error < bound, f"{op}: {region} differs by {error:.2f} on average"
+    finally:
+        os.remove(path)
+
+
+def test_video_vp8_coded_size_smaller_than_picture():
+    """With some odd widths, NVDEC's VP8 parser reports a coded size smaller than the picture. The
+    GPU operators can't decode such a file and say so (instead of failing in a CUDA call)."""
+    skip_if_m60()
+    path = write_video(make_video(65, 37, "libvpx", container_format="webm"), ".webm")
+    try:
+        with assert_raises(RuntimeError, glob="*parser reports a coded size*smaller than*"):
+            read_video_gpu(path, 8, GpuVideoOp.DECODER)
     finally:
         os.remove(path)
 
