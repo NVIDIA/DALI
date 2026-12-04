@@ -246,6 +246,66 @@ submodule and renamed to follow a common pattern. This is a placeholder operator
 functionality to allow for backward compatibility.)code")
     .MakeDocHidden();
 
+namespace detail {
+
+void ScheduleODirectRead(NumpyFileWrapper &target, ThreadPool &thread_pool,
+                         size_t alignment, size_t len_alignment, size_t chunk_size) {
+  /*
+   * the offset to the data we are interested in
+   *                  |<-                       aligned_len                    ->|
+   *                  |                                                          |
+   *                  |                               |<- target.nbytes  ->|     |
+   *                  |<-    target_data_offset     ->|                    |     |
+   *     |<-          target.data_offset            ->|                    |     |
+   *     |            |                               |<-  payload_end   ->|     |
+   *     -------------********************************XXXXXXXXXXXXXXXXXXXXXX******
+   *     |            |                               |                          |
+   * file_start   block_start/allocated_memory     shared_ptr                   block_end
+   */
+  auto *file = dynamic_cast<ODirectFileStream *>(target.current_file.get());
+  DALI_ENFORCE(file != nullptr, make_string(
+      "Cannot read the file with O_DIRECT, it was not opened for it: ", target.filename));
+
+  // align the size of data to read accounting for its start
+  size_t data_offset = target.data_offset;
+  size_t block_start = align_down(data_offset, alignment);
+  size_t block_end = align_up(data_offset + target.nbytes, alignment);
+  size_t aligned_len = align_up(block_end - block_start, len_alignment);
+  // offset to the desired data from the block start
+  size_t target_data_offset = data_offset - block_start;
+  // the end of the desired data, counted from the block start
+  size_t payload_end = target_data_offset + target.nbytes;
+  // allocate the memory that is aligned to the block size, but wrap it into shared ptr using
+  auto resource_mem = mm::alloc_raw_shared<char, mm::memory_kind::host>(aligned_len, alignment);
+  shared_ptr<void> tmp_mem(resource_mem, resource_mem.get() + target_data_offset);
+
+  // split data into chunks and read them separately
+  for (size_t read_offset = 0; read_offset < aligned_len; read_offset += chunk_size) {
+    // read whole chunk or just aligned number of blocks to match aligned_len
+    size_t read_size = std::min(chunk_size, aligned_len - read_offset);
+    // A read may stop at the end of the file, but not before the end of the payload: the buffer is
+    // not initialized, so whatever the read did not fill would end up in the output. The size was
+    // validated, but the file can still shrink before it is read.
+    size_t min_read = read_offset < payload_end
+                    ? std::min(read_size, payload_end - read_offset)
+                    : 0;
+    char *dst = resource_mem.get() + read_offset;
+    // where to read from counting from the file start
+    off_t file_offset = block_start + read_offset;
+    thread_pool.AddWork([&target, file, dst, read_size, min_read, file_offset](int tid) {
+      size_t ret = file->ReadAt(dst, read_size, file_offset);
+      DALI_ENFORCE(ret >= min_read && ret <= read_size,
+                   make_string("Failed to read file: ", target.filename, ", read: ", ret,
+                               " bytes at offset ", file_offset, " while it should be [",
+                               min_read, ", ", read_size, "]. The file may have been "
+                               "modified while it was being read."));
+    });
+  }
+  target.data.ShareData(tmp_mem, target.nbytes, false, target.shape, target.type, -1);
+}
+
+}  // namespace detail
+
 NumpyReaderCPU::~NumpyReaderCPU() {
   // Stop the prefetch thread as it uses the thread pool from this class. So before we can
   // destroy the thread pool make sure no one is using it anymore.
@@ -288,49 +348,8 @@ void NumpyReaderCPU::Prefetch() {
       target->data.Reset();
     }
     if (use_o_direct_) {
-      /*
-       * the offset to the data we are interested in
-       *                  |<-                       aligned_len                    ->|
-       *                  |                                                          |
-       *                  |                               |<- target->nbytes ->|     |
-       *                  |<-    target_data_offset     ->|                    |     |
-       *     |<-          target->data_offset           ->|
-       *     -------------********************************XXXXXXXXXXXXXXXXXXXXXX******
-       *     |            |                               |                          |
-       * file_start   block_start/allocated_memory     shared_ptr                   block_end
-       */
-
-      // align the size of data to read accounting for its start
-      auto block_start = align_down(target->data_offset, o_direct_alignm_);
-      auto block_end = align_up(target->data_offset + target->nbytes, o_direct_alignm_);
-      auto aligned_len = align_up(block_end - block_start, o_direct_read_len_alignm_);
-      // offset to the desired data from the block start
-      auto target_data_offset = alignment_offset(target->data_offset, o_direct_alignm_);
-      // allocate the memory that is aligned to the block size, but wrap it into shared ptr using
-      auto resource_mem = mm::alloc_raw_shared<char, mm::memory_kind::host>(aligned_len,
-                                                                            o_direct_alignm_);
-      shared_ptr<void> tmp_mem(resource_mem, resource_mem.get() + target_data_offset);
-
-      // split data into chunks and copy separately
-      auto file = dynamic_cast<ODirectFileStream*>(target->current_file.get());
-      auto read_tail = alignment_offset(target_data_offset + target->nbytes, o_direct_chunk_size_);
-      for (size_t read_offset = 0; read_offset < aligned_len; read_offset += o_direct_chunk_size_) {
-        // read whole chunk or just aligned number of blocks to match aligned_len
-        auto read_size = std::min(o_direct_chunk_size_, aligned_len - read_offset);
-        auto target_mem = static_cast<char*>(tmp_mem.get()) - target_data_offset + read_offset;
-        // where to read from counting from the file start
-        auto file_offset = read_offset + align_down(target->data_offset, o_direct_alignm_);
-        thread_pool_.AddWork([this, &target, file, read_size, target_mem, file_offset, read_tail]
-                             (int tid) {
-          Index ret = file->ReadAt(target_mem, read_size, file_offset);
-          DALI_ENFORCE(ret >= static_cast<Index>(read_tail) &&
-                       ret <= static_cast<Index>(o_direct_chunk_size_),
-                       make_string("Failed to read file: ", target->filename,
-                                   ", read: ", ret, " while it should be [", read_tail, ", ",
-                                   o_direct_chunk_size_, "]"));
-        });
-      }
-      target->data.ShareData(tmp_mem, target->nbytes, false, target->shape, target->type, -1);
+      detail::ScheduleODirectRead(*target, thread_pool_, o_direct_alignm_,
+                                  o_direct_read_len_alignm_, o_direct_chunk_size_);
     } else {
       if (!target->data.has_data()) target->data.set_pinned(false);
       target->data.Resize(target->shape, target->type);

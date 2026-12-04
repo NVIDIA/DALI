@@ -153,6 +153,27 @@ class NumpyReader : public DataReader<Backend, Target, Target, true> {
   std::vector<bool> need_slice_;
 };
 
+namespace detail {
+
+/**
+ * @brief Schedules the O_DIRECT reads of the payload of `target` and makes `target.data` share
+ *        the buffer they fill.
+ *
+ * The reads are only added to `thread_pool`; they are done when the caller runs it. Each read
+ * must return every payload byte in its range: the file can shrink after its size was validated,
+ * and a short read would leave part of the (uninitialized) buffer in the output.
+ *
+ * @param target       a sample with `current_file` opened as an ODirectFileStream and the payload
+ *                     location (`data_offset`, `nbytes`) already validated against its size
+ * @param alignment    O_DIRECT alignment of the file offset and buffer address
+ * @param len_alignment O_DIRECT alignment of the read length
+ * @param chunk_size   the maximum size of a single read; a multiple of `len_alignment`
+ */
+DLL_PUBLIC void ScheduleODirectRead(NumpyFileWrapper &target, ThreadPool &thread_pool,
+                                    size_t alignment, size_t len_alignment, size_t chunk_size);
+
+}  // namespace detail
+
 class NumpyReaderCPU : public NumpyReader<CPUBackend, NumpyFileWrapper> {
  public:
   explicit NumpyReaderCPU(const OpSpec& spec) : NumpyReader<CPUBackend, NumpyFileWrapper>(spec),
