@@ -2502,3 +2502,107 @@ def test_reader_negative_num_decoders(device):
 
     with assert_raises(RuntimeError, glob="num_decoders must not be negative, got -1"):
         pipe().build()
+
+
+# MPEG-4 Part 2 (Xvid) in AVI with packed B-frames: the header counts 91 frames, but the last one
+# is a not-coded VOP, which has no picture of its own (see db/video/ucf101_test/README.rst in
+# DALI_extra)
+PACKED_BFRAMES_AVI = os.path.join(
+    get_dali_extra_path(), "db", "video", "ucf101_test", "packed_bframes_test.avi"
+)
+
+
+def decode_video_sample_keep_pipeline(data, device, build_index, frames=None):
+    """Decodes all the frames of the encoded video `data`, or the `frames` given. Returns the
+    pipeline too: as long as it is alive, its output buffers are not reused by other pipelines."""
+    kwargs = {} if frames is None else {"frames": frames}
+
+    @pipeline_def(batch_size=1, num_threads=1, device_id=0, prefetch_queue_depth=1)
+    def pipeline():
+        encoded = fn.external_source(source=lambda: [data], dtype=types.UINT8)
+        return fn.experimental.decoders.video(
+            encoded, device=device, build_index=build_index, **kwargs
+        )
+
+    pipe = pipeline()
+    (video,) = pipe.run()
+    if device == "mixed":
+        video = video.as_cpu()
+    return pipe, np.array(video[0])
+
+
+def decode_video_sample(data, device, build_index, frames=None):
+    """Decodes all the frames of the encoded video `data`, or the `frames` given."""
+    return decode_video_sample_keep_pipeline(data, device, build_index, frames)[1]
+
+
+@lru_cache(maxsize=None)
+def packed_bframes_indexed_last_frames():
+    """Frames 89 and 90 of PACKED_BFRAMES_AVI, decoded on the GPU with an index. The pipeline is
+    kept alive, so that a decoder that does not write some output frames cannot pass the checks
+    by finding these frames as stale data in a reused output buffer."""
+    data = np.fromfile(PACKED_BFRAMES_AVI, dtype=np.uint8)
+    return decode_video_sample_keep_pipeline(data, "mixed", build_index=True, frames=[89, 90])
+
+
+@params((None,), ([90],), ([89, 90],))
+def test_video_without_index_packed_bframes_last_frame(frames):
+    """Without an index, the frame count is the one from the AVI header (91), above the pictures
+    that NVDEC returns (90): frame 90 repeats the last picture, as with an index, whether it is
+    read after all the frames, on its own, or right after frame 89 (that used to restart the
+    decoding)."""
+    skip_if_m60()
+    if not os.path.isfile(PACKED_BFRAMES_AVI):
+        raise SkipTest(f"{PACKED_BFRAMES_AVI} not found: DALI_extra is too old")
+    data = np.fromfile(PACKED_BFRAMES_AVI, dtype=np.uint8)
+    # Decoded before the indexed reference, so that it cannot get the reference's frames as stale
+    # data in a reused output buffer
+    video = decode_video_sample(data, "mixed", build_index=False, frames=frames)
+    _, indexed = packed_bframes_indexed_last_frames()
+    reference = {89: indexed[0], 90: indexed[1]}
+
+    if frames is None:
+        frames = [89, 90]
+        video = video[89:]
+    for frame_idx, frame in zip(frames, video, strict=True):
+        np.testing.assert_array_equal(frame, reference[frame_idx], err_msg=f"frame {frame_idx}")
+
+
+def truncate_avi(data, num_pictures):
+    """Cuts an AVI file with one stream after the chunk of its frame `num_pictures - 1`, as a
+    truncated download or an interrupted recording does: the header still counts all the frames,
+    but only the first `num_pictures` have their data (and the index at the end is gone)."""
+    offset = data.index(b"movi") + 4
+    for _ in range(num_pictures):
+        assert data[offset : offset + 2] == b"00", f"not a chunk of stream 0 at {offset}"
+        size = struct.unpack_from("<I", data, offset + 4)[0]
+        offset += 8 + size + (size & 1)
+    return data[:offset]
+
+
+@params(("cpu", "libvpx-vp9"), ("mixed", "libx264"), ("mixed", "libvpx-vp9"))
+def test_video_without_index_truncated_avi(device, codec):
+    """Without an index, the frame count is the one from the AVI header, above the pictures of a
+    truncated file: the frames past the last picture repeat it, also when read on their own."""
+    if device == "mixed":
+        skip_if_m60()
+    num_frames, num_pictures = 12, 8
+    data = truncate_avi(make_video(160, 128, codec, num_frames, "avi"), num_pictures)
+    sample = np.frombuffer(data, dtype=np.uint8)
+    reference = decode_video_sample(sample, device, build_index=True)
+    assert reference.shape[0] == num_pictures
+
+    video = decode_video_sample(sample, device, build_index=False)
+    assert video.shape[0] == num_frames, f"expected {num_frames} frames, got {video.shape[0]}"
+    np.testing.assert_array_equal(video[:num_pictures], reference)
+    for frame_idx in range(num_pictures, num_frames):
+        np.testing.assert_array_equal(
+            video[frame_idx], video[num_pictures - 1], err_msg=f"frame {frame_idx}"
+        )
+
+    for frames in ([num_frames - 1], [num_pictures - 1, num_pictures]):
+        np.testing.assert_array_equal(
+            decode_video_sample(sample, device, build_index=False, frames=frames),
+            video[frames],
+            err_msg=f"frames={frames}",
+        )

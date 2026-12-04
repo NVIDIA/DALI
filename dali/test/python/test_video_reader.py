@@ -705,7 +705,9 @@ def test_avi_with_bframes_decoded_in_display_order(path, build_index):
     """As test_avi_with_bframes_read_in_display_order, for the video decoder: with an index, and
     without one (the frames in the order that the decoder outputs them)."""
     truth, mask = _display_order_reference(path)
-    # Without an index, the frames are the pictures: the not-coded VOP is not one
+    # Without an index, the frames are the pictures in the order that the decoder outputs them,
+    # and frame 89 is the last one: frame 90 (the not-coded VOP) repeats it (see
+    # test_video_without_index_packed_bframes_last_frame in decoder/test_video.py)
     last = 90 if path == PACKED_BFRAMES_AVI and build_index else len(truth) - 1
     frames = [0, 1, 2, 3, 4, 5, 6, 7, 30, 31, 32, 33, 15, 16, last - 2, last - 1, last, 8, 9]
 
