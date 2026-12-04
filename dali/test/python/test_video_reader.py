@@ -29,7 +29,8 @@ import struct
 import tempfile
 import unittest
 import uuid
-from nose_utils import assert_raises
+import warnings
+from nose_utils import assert_raises, assert_warns
 from test_utils import check_output_pattern, get_dali_extra_path
 from nose2.tools import cartesian_params, params
 
@@ -2016,3 +2017,195 @@ def test_file_list_timestamps_are_relative_to_the_first_frame(device):
         negative_list = _write_file_list([f"{shifted} 0 -0.29"])
         negative = _file_list_frame_selection(_experimental_reader(device), negative_list)
         assert negative == (18, list(range(32, 50))), f"experimental: {negative}"
+
+
+def _quiet(call, *args, **kwargs):
+    # Records (not filters) the warnings: DALI emits them under its own "default" filter.
+    with warnings.catch_warnings(record=True):
+        return call(*args, **kwargs)
+
+
+def _build_reader(device, **kwargs):
+    @pipeline_def(batch_size=1, num_threads=2, device_id=0, prefetch_queue_depth=1)
+    def pipe():
+        return fn.experimental.readers.video(
+            device=device, filenames=[VIDEO_0], sequence_length=3, name="reader", **kwargs
+        )
+
+    p = _quiet(pipe)  # the legacy arguments warn when the reader is created
+    p.build()
+    return p
+
+
+@cartesian_params(devices)
+def test_legacy_pad_sequences_maps_to_pad_mode(device):
+    # a 7-frame range with sequence_length=5: the second sample holds 2 frames and 3 padded ones
+    list_file = _write_file_list([f"{VIDEO_0} 0 0 7"])
+    kwargs = dict(file_list=list_file, file_list_format="frames", sequence_length=5)
+    alias = _quiet(_collect_samples, _experimental_reader(device), pad_sequences=True, **kwargs)
+    explicit = _collect_samples(_experimental_reader(device), pad_mode="constant", **kwargs)
+    assert alias == explicit, f"pad_sequences {alias}, pad_mode {explicit}"
+    # False is no padding: the incomplete sequence is dropped
+    no_padding = _quiet(
+        _collect_samples, _experimental_reader(device), pad_sequences=False, **kwargs
+    )
+    assert no_padding == (1, [(0, 0, 5)]), f"{no_padding}"
+
+
+@cartesian_params(devices)
+def test_legacy_file_list_frame_num_maps_to_file_list_format(device):
+    list_file = _write_file_list([f"{VIDEO_0} 0 12 36"])
+    legacy_arg = _quiet(
+        _file_list_frame_selection,
+        _experimental_reader(device),
+        list_file,
+        file_list_frame_num=True,
+    )
+    explicit = _frames_selection(device, "12 36")
+    assert legacy_arg == explicit == (24, list(range(12, 36)))
+    # False is timestamps: 12 s is after the end of the 10 s of the video
+    with assert_raises(RuntimeError, glob="*past the end of the video*"):
+        _quiet(
+            _file_list_frame_selection,
+            _experimental_reader(device),
+            list_file,
+            file_list_frame_num=False,
+        )
+
+
+@cartesian_params(devices)
+def test_legacy_file_list_include_preceding_frame_maps_to_rounding(device):
+    # 0.21 s and 0.61 s are between the frames (5.04 and 14.64 at 24 fps)
+    list_file = _write_file_list([f"{VIDEO_0} 0 0.21 0.61"])
+    results = {}
+    for include_preceding, rounding in ((True, "start_down_end_up"), (False, "start_up_end_down")):
+        alias = _quiet(
+            _file_list_frame_selection,
+            _experimental_reader(device),
+            list_file,
+            file_list_include_preceding_frame=include_preceding,
+        )
+        explicit = _file_list_frame_selection(
+            _experimental_reader(device), list_file, file_list_rounding=rounding
+        )
+        assert alias == explicit, f"{include_preceding}: {alias}, {explicit}"
+        results[include_preceding] = alias
+    # the argument does change the selection with these times
+    assert results[True][0] > results[False][0], results
+    # whole frame numbers are not rounded, so it does not change them: with both legacy arguments,
+    # as legacy code passes them
+    frames_list = _write_file_list([f"{VIDEO_0} 0 12 36"])
+    legacy_kwargs = dict(file_list_frame_num=True, file_list_include_preceding_frame=False)
+    aliases = _quiet(
+        _file_list_frame_selection, _experimental_reader(device), frames_list, **legacy_kwargs
+    )
+    assert aliases == (24, list(range(12, 36))), f"{aliases}"
+
+
+def test_uint8_output_divided_by_255_matches_legacy_normalized_float():
+    # The replacement of the legacy dtype=FLOAT, normalized=True (see the operator docs): it is
+    # equal up to the 8-bit rounding, once the legacy output (which is not clamped) is clamped to
+    # [0, 1]. The video is not tagged as BT.709, so both readers use the same color matrix.
+    # Unlike the first ones, the first frames of this clip are bright, with saturated and black
+    # pixels, so the whole range of values is compared.
+    video = sorted(VIDEO_FILES)[3]
+    batch_size, sequence_length = 2, 4
+
+    @pipeline_def(batch_size=batch_size, num_threads=2, device_id=0)
+    def pipe():
+        legacy = fn.readers.video(
+            device="gpu",
+            filenames=[video],
+            sequence_length=sequence_length,
+            dtype=types.FLOAT,
+            normalized=True,
+        )
+        experimental = fn.experimental.readers.video(
+            device="gpu", filenames=[video], sequence_length=sequence_length
+        )
+        return legacy, experimental
+
+    p = pipe()
+    p.build()
+    means, maxima = [], []
+    for _ in range(3):
+        legacy, experimental = p.run()
+        for i in range(batch_size):
+            legacy_sample = np.clip(np.array(legacy.as_cpu()[i]), 0, 1)
+            experimental_sample = np.array(experimental.as_cpu()[i])
+            assert experimental_sample.dtype == np.uint8
+            np.testing.assert_allclose(
+                experimental_sample / 255, legacy_sample, rtol=0, atol=0.5 / 255 + 1e-6
+            )
+            means.append(legacy_sample.mean())
+            maxima.append(legacy_sample.max())
+    # not a comparison of dark frames
+    assert min(means) > 0.1 and max(maxima) > 0.95, f"means {means}, maxima {maxima}"
+
+
+@cartesian_params(
+    devices,
+    [
+        dict(pad_sequences=True, pad_mode="constant"),
+        dict(file_list_frame_num=True, file_list_format="frames"),
+        dict(file_list_include_preceding_frame=True, file_list_rounding="all_up"),
+    ],
+)
+def test_legacy_argument_conflicts_with_its_replacement(device, conflict):
+    # also without a file_list
+    with assert_raises(RuntimeError, glob="*cannot be used together*"):
+        _build_reader(device, **conflict)
+
+
+@cartesian_params(devices, ["file_list_format", "file_list_rounding"])
+def test_invalid_file_list_options_are_rejected_without_a_file_list(device, name):
+    with assert_raises(RuntimeError, glob=f"*Invalid {name}*"):
+        _build_reader(device, **{name: "bogus"})
+
+
+@cartesian_params(
+    devices,
+    [
+        ("pad_sequences", False),
+        ("file_list_frame_num", False),
+        ("file_list_include_preceding_frame", True),
+        ("skip_vfr_check", True),
+        ("channels", 3),
+        ("additional_decode_surfaces", 2),
+    ],
+)
+def test_legacy_arguments_warn_with_their_name(device, legacy_arg):
+    name, value = legacy_arg
+
+    @pipeline_def(batch_size=1, num_threads=2, device_id=0)
+    def pipe():
+        return fn.experimental.readers.video(
+            device=device, filenames=[VIDEO_0], sequence_length=3, **{name: value}
+        )
+
+    with assert_warns(DeprecationWarning, glob=f"*{name}*"):
+        pipe()
+
+
+@cartesian_params(devices)
+def test_legacy_arguments_in_dynamic_mode(device):
+    list_file = _write_file_list([f"{VIDEO_0} 0 12 36"])
+
+    def read():
+        reader = ndd.experimental.readers.Video(
+            device=device,
+            file_list=list_file,
+            file_list_frame_num=True,
+            file_list_include_preceding_frame=False,
+            pad_sequences=False,
+            skip_vfr_check=True,
+            sequence_length=24,
+            enable_frame_num=True,
+        )
+        return list(reader.next_epoch())
+
+    samples = _quiet(read)
+    assert len(samples) == 1, f"{len(samples)} samples"
+    _, label, frame_num = samples[0]
+    assert np.array(label.evaluate().cpu()).flatten().tolist() == [0]
+    assert np.array(frame_num.evaluate().cpu()).flatten().tolist() == [12]
