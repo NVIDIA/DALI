@@ -25,7 +25,8 @@ namespace dali {
 std::vector<VideoFileMeta> GetVideoFiles(const std::string& file_root,
                                          const std::vector<std::string>& filenames, bool use_labels,
                                          const std::vector<int>& labels,
-                                         const std::string& file_list) {
+                                         const std::string& file_list,
+                                         bool skip_equal_start_end) {
   std::vector<VideoFileMeta> file_info;
 
   if (!file_root.empty()) {
@@ -67,7 +68,7 @@ std::vector<VideoFileMeta> GetVideoFiles(const std::string& file_root,
                                    to_string(line_num) + ", filename: " + video_file);
       if (file_line >> start) {
         if (file_line >> end) {
-          if (start == end) {
+          if (skip_equal_start_end && start == end) {
             DALI_WARN(
                 "Start and end time/frame are the same, skipping the file, in file_list "
                 "at line number: " +
