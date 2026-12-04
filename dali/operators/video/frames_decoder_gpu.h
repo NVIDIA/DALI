@@ -452,6 +452,11 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   // This is used to order the frames, if there is no pts
   int frame_index_if_no_pts_ = 0;
 
+  // H.264 and HEVC: the size of the length before each NAL unit of the packets, or 0 for start
+  // codes (see detail::NalLengthSize)
+  int nal_length_size_ = 0;
+  bool send_extradata_parameter_sets_ = true;
+
   // The stream's timestamps are in decoding order (HasDecodeOrderTimestamps). A picture is then
   // labelled with the timestamp that the parser passes to the display callback, instead of its
   // packet's: the parser hands the timestamps fed in decoding order out in display order.
@@ -554,6 +559,16 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   void InitGpuParser();
 
   bool ReadNextFrameWithIndex(uint8_t *data);
+
+  // The frame read (next_frame_idx_) gets no picture from the decoder
+  [[noreturn]] void ThrowNoPicture();
+
+  // Sends the parameter sets of a packet that is not decoded (packet_, see SendFrameToParser)
+  void SendParameterSets();
+  // H.264 with avcC: sends the extradata's SPS/PPS unless packet_ is an IDR picture
+  void SendExtradataParameterSets();
+  // Sends parameter sets (Annex B) to the parser
+  void ParseParameterSets(const uint8_t *data, size_t size);
 
   bool ReadNextFrameWithoutIndex(uint8_t *data);
 

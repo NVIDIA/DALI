@@ -796,6 +796,7 @@ void FramesDecoderGpu::InitGpuParser() {
   nvdecode_state_ = std::make_unique<NvDecodeState>();
   nvdecode_state_->stream = stream_;
   labels_from_parser_ = HasDecodeOrderTimestamps();
+  nal_length_size_ = detail::NalLengthSize(*codec_params_);
 
   InitBitStreamFilter(bsfc_);
 
@@ -1181,9 +1182,10 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   // At this point we've hit EOF but might have frames still in the pipeline: packets whose
   // pictures were not decoded yet, or pictures that were decoded but are not displayed yet (the
   // display delay: e.g. the last picture of a VP9 stream, decoded while its packet was parsed)
-  DALI_ENFORCE(!piped_pts_.empty() ||
-               std::find(surface_to_display_.begin(), surface_to_display_.end(), true) !=
-                   surface_to_display_.end());
+  if (piped_pts_.empty() &&
+      std::find(surface_to_display_.begin(), surface_to_display_.end(), true) ==
+          surface_to_display_.end())
+    ThrowNoPicture();
 
   SendLastPacket();
 
@@ -1192,12 +1194,52 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   if (labels_from_parser_ && !frame_returned_)
     RepeatLastFrame(current_copy_to_output_ ? current_frame_output_ : nullptr);
 
-  // Check if we got the frame we wanted during SendLastPacket
-  if (frame_returned_) {
-    next_frame_idx_ = next_frame_idx_ == NumFrames() - 1 ? -1 : next_frame_idx_ + 1;
-    return true;
-  }
+  // The frame wanted, if it came during SendLastPacket
+  if (!frame_returned_)
+    ThrowNoPicture();
+  next_frame_idx_ = next_frame_idx_ == NumFrames() - 1 ? -1 : next_frame_idx_ + 1;
   return true;
+}
+
+void FramesDecoderGpu::SendParameterSets() {
+  auto codec_id = codec_params_->codec_id;
+  if (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC) {
+    auto parameter_sets = detail::ParameterSets(*packet_, codec_id, nal_length_size_);
+    ParseParameterSets(parameter_sets.data(), parameter_sets.size());
+  }
+}
+
+void FramesDecoderGpu::SendExtradataParameterSets() {
+  // par_out->extradata: the avcC SPS/PPS in Annex B. HEVC needs none: hevc_mp4toannexb adds
+  // them before every IRAP picture, where HEVC decoding always starts.
+  if (nal_length_size_ == 0 || strcmp(bsfc_->filter->name, "h264_mp4toannexb") != 0)
+    return;
+  int nal_type;
+  if (detail::HasKeyframeNal(*packet_, AV_CODEC_ID_H264, nal_length_size_, &nal_type))
+    return;  // an IDR picture: the filter adds them itself
+  LOG_LINE << "Sending the parameter sets of the extradata before packet " << packet_->pts
+           << std::endl;
+  ParseParameterSets(bsfc_->par_out->extradata, bsfc_->par_out->extradata_size);
+}
+
+void FramesDecoderGpu::ParseParameterSets(const uint8_t *data, size_t size) {
+  if (size == 0)
+    return;
+  // In Annex B already, and without a picture: no label, and no decode callback
+  CUVIDSOURCEDATAPACKET *packet = &nvdecode_state_->packet;
+  memset(packet, 0, sizeof(CUVIDSOURCEDATAPACKET));
+  packet->payload = data;
+  packet->payload_size = size;
+  ParseVideoData(packet);
+}
+
+void FramesDecoderGpu::ThrowNoPicture() {
+  bool in_index = next_frame_idx_ >= 0 && next_frame_idx_ < NumFrames();
+  throw std::runtime_error(make_string(
+      "Frame ", next_frame_idx_, " (pts ", in_index ? index_[next_frame_idx_].pts : AV_NOPTS_VALUE,
+      ") of \"", Filename(), "\" was not decoded: the decoder reached the end of the stream "
+      "without a picture for it. The stream may be corrupted, or its frame index does not match "
+      "what the decoder outputs."));
 }
 
 void FramesDecoderGpu::ParseVideoData(CUVIDSOURCEDATAPACKET *packet) {
@@ -1215,6 +1257,24 @@ void FramesDecoderGpu::ParseVideoData(CUVIDSOURCEDATAPACKET *packet) {
 
 bool FramesDecoderGpu::SendFrameToParser() {
   if (packet_->stream_index != stream_id_) {
+    return false;
+  }
+
+  // Decoding may start at a non-IDR picture (open-GOP cut, seek): its SPS/PPS come from the
+  // extradata, sent before those of any left-out packet below so that those take precedence
+  if (send_extradata_parameter_sets_) {
+    send_extradata_parameter_sets_ = false;
+    SendExtradataParameterSets();
+  }
+
+  // Packets that the index leaves out refer to pictures that are not in the stream (see
+  // FramesDecoderBase::BuildIndex). They are not sent to the parser: it may not call the decode
+  // callback for them, and the labels of the pictures would no longer follow their packets. Being
+  // left out is a property of the packet, wherever decoding starts or a seek lands. Their parameter
+  // sets are sent, as the pictures after them may need them.
+  if (HasIndex() && index_.IsLeftOut(detail::PacketKey(*packet_))) {
+    LOG_LINE << "Skipping packet " << packet_->pts << ", left out of the index" << std::endl;
+    SendParameterSets();
     return false;
   }
 
@@ -1597,6 +1657,7 @@ void FramesDecoderGpu::Reset() {
 void FramesDecoderGpu::Flush() {
   LOG_LINE << "Flush" << std::endl;
   SendLastPacket(true);
+  send_extradata_parameter_sets_ = true;
   more_frames_to_decode_ = true;
   frame_index_if_no_pts_ = 0;
   has_last_frame_ = false;
