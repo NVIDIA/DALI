@@ -357,6 +357,24 @@ def test_video_no_timestamps_in_first_packets_input():
         os.remove(path)
 
 
+def test_video_no_picture_error():
+    """An H.264 stream with no picture that decoding can start from (no IDR picture, recovery point
+    or intra picture): reading a frame raises an error (GPU reader and mixed decoder; H.264 is not
+    enabled on the CPU)"""
+    skip_if_m60()
+    path = f"{get_dali_extra_path()}/db/video/decodable_start/h264_no_intra.ts"
+
+    @pipeline_def(batch_size=1, num_threads=1, device_id=0)
+    def reader_pipe():
+        return fn.experimental.readers.video(device="gpu", filenames=[path], sequence_length=1)
+
+    with assert_raises(RuntimeError, regex="Frame 0 .* was not decoded"):
+        reader_pipe().run()
+
+    with assert_raises(RuntimeError, regex="Frame 0 .* was not decoded"):
+        read_video_gpu(path, 1, GpuVideoOp.DECODER)
+
+
 @params(
     "crop_left=64:crop_top=8",
     "crop_left=16:crop_right=16:crop_top=8:crop_bottom=8",

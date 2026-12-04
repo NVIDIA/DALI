@@ -1181,9 +1181,10 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   // At this point we've hit EOF but might have frames still in the pipeline: packets whose
   // pictures were not decoded yet, or pictures that were decoded but are not displayed yet (the
   // display delay: e.g. the last picture of a VP9 stream, decoded while its packet was parsed)
-  DALI_ENFORCE(!piped_pts_.empty() ||
-               std::find(surface_to_display_.begin(), surface_to_display_.end(), true) !=
-                   surface_to_display_.end());
+  if (piped_pts_.empty() &&
+      std::find(surface_to_display_.begin(), surface_to_display_.end(), true) ==
+          surface_to_display_.end())
+    ThrowNoPicture();
 
   SendLastPacket();
 
@@ -1192,12 +1193,20 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   if (labels_from_parser_ && !frame_returned_)
     RepeatLastFrame(current_copy_to_output_ ? current_frame_output_ : nullptr);
 
-  // Check if we got the frame we wanted during SendLastPacket
-  if (frame_returned_) {
-    next_frame_idx_ = next_frame_idx_ == NumFrames() - 1 ? -1 : next_frame_idx_ + 1;
-    return true;
-  }
+  // The frame wanted, if it came during SendLastPacket
+  if (!frame_returned_)
+    ThrowNoPicture();
+  next_frame_idx_ = next_frame_idx_ == NumFrames() - 1 ? -1 : next_frame_idx_ + 1;
   return true;
+}
+
+void FramesDecoderGpu::ThrowNoPicture() {
+  bool in_index = next_frame_idx_ >= 0 && next_frame_idx_ < NumFrames();
+  throw std::runtime_error(make_string(
+      "Frame ", next_frame_idx_, " (pts ", in_index ? index_[next_frame_idx_].pts : AV_NOPTS_VALUE,
+      ") of \"", Filename(), "\" was not decoded: the decoder reached the end of the stream "
+      "without a picture for it. The stream may be corrupted, or its frame index does not match "
+      "what the decoder outputs."));
 }
 
 void FramesDecoderGpu::ParseVideoData(CUVIDSOURCEDATAPACKET *packet) {
