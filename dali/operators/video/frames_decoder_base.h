@@ -28,6 +28,7 @@ extern "C" {
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include "dali/core/boundary.h"
 #include "dali/core/common.h"
@@ -39,6 +40,25 @@ extern "C" {
 #include "dali/operators/video/color_space.h"
 
 namespace dali {
+
+namespace detail {
+
+/**
+ * @brief Identifies a packet of the stream when it is read again (e.g. after a seek): by its
+ * position in the file or, if unknown, by its timestamp.
+ *
+ * The kind of the value (true: position) is part of the key, so that a timestamp never matches
+ * the position of another packet.
+ */
+using PacketKeyType = std::pair<bool, int64_t>;
+
+inline PacketKeyType PacketKey(const AVPacket &packet) {
+  if (packet.pos >= 0)
+    return {true, packet.pos};
+  return {false, packet.dts != AV_NOPTS_VALUE ? packet.dts : packet.pts};
+}
+
+}  // namespace detail
 
 struct IndexEntry {
   int64_t pts;
@@ -85,6 +105,21 @@ struct FrameIndex {
    * GPU decoder then keeps a copy of. Without such frames, it skips that copy.
    */
   bool may_have_frames_without_pictures = false;
+  /**
+   * @brief Decoding position of the first packet that decoding from the start of the stream
+   * decodes. The packets before it (the lead-in) are left out of the index and not sent to the
+   * decoder (see FramesDecoderBase::BuildIndex).
+   */
+  int first_decode_idx = 0;
+  /**
+   * @brief The packets that the index leaves out, sorted: the lead-in and, after the start, the
+   * HEVC RASL pictures of a CRA or BLA start. The GPU decoder does not send them to the parser.
+   */
+  std::vector<detail::PacketKeyType> left_out_packets;
+
+  bool IsLeftOut(const detail::PacketKeyType &key) const {
+    return std::binary_search(left_out_packets.begin(), left_out_packets.end(), key);
+  }
 
   size_t size() const {
     return index.size();
@@ -257,6 +292,44 @@ class AVUniquePtr : public UniqueHandle<T *, AVUniquePtr<T>> {
 
 namespace detail {
 
+// NAL unit types (H.264 Table 7-1, HEVC Table 7-1)
+enum H264NalType : int {
+  kH264IdrSlice = 5,
+  kH264Sps = 7,
+  kH264Pps = 8,
+};
+enum HevcNalType : int {
+  kHevcRaslN = 8,
+  kHevcRaslR = 9,
+  kHevcBlaWLp = 16,
+  kHevcBlaNLp = 18,
+  kHevcIdrWRadl = 19,
+  kHevcIdrNLp = 20,
+  kHevcCra = 21,
+  kHevcVps = 32,  // the first non-VCL type: the types before it are slices
+  kHevcSps = 33,
+  kHevcPps = 34,
+};
+
+inline int H264NalTypeOf(uint8_t header) {
+  return header & 0x1F;
+}
+inline int HevcNalTypeOf(uint8_t header) {
+  return (header >> 1) & 0x3F;
+}
+// IDR, CRA or BLA (not the reserved IRAP types 22 and 23, which decoders ignore)
+inline bool IsHevcIrap(int type) {
+  return type >= kHevcBlaWLp && type <= kHevcCra;
+}
+inline bool IsHevcRasl(int type) {
+  return type == kHevcRaslN || type == kHevcRaslR;
+}
+// An IRAP picture that may have RASL pictures: a BLA picture that may have leading pictures, or a
+// CRA picture
+inline bool HevcMayHaveRasl(int type) {
+  return (type >= kHevcBlaWLp && type <= kHevcBlaNLp) || type == kHevcCra;
+}
+
 /**
  * @brief The size of the length that precedes each NAL unit in the packets of an H.264 or HEVC
  * stream (from its avcC/hvcC extradata), or 0 if start codes precede them (Annex B). Extradata
@@ -270,11 +343,65 @@ DLL_PUBLIC int NalLengthSize(const AVCodecParameters &par);
  *
  * @param length_size The size of the length before each NAL unit, or 0 for start codes
  *        (see NalLengthSize)
- * @param nal_type If there is such a NAL unit, set to the type of the first one (in H.264 5, in
- *        HEVC 16 to 21; 20 is IDR_N_LP)
+ * @param nal_type If there is such a NAL unit, set to the type of the first one (kH264IdrSlice,
+ *        or an HEVC IRAP type)
  */
 DLL_PUBLIC bool HasKeyframeNal(const AVPacket &packet, AVCodecID codec_id, int length_size,
                                int *nal_type);
+
+/**
+ * @brief What BuildIndex knows of a packet of an H.264 or HEVC stream to tell where decoding
+ * from the start of the stream can start (see FindDecodableStart).
+ */
+struct StartPacket {
+  int64_t pts = 0;    // as the index has it (its pts, or its dts without one)
+  int nal_type = -1;  // the type of its first slice (VCL NAL unit); -1 if it has none
+};
+
+/**
+ * @brief Reads the NAL unit header bytes of a packet of an H.264 or HEVC stream (see StartPacket).
+ *
+ * @param length_size The size of the length before each NAL unit, or 0 for start codes
+ *        (see NalLengthSize)
+ * @param pts The packet's timestamp, as the index has it
+ */
+DLL_PUBLIC StartPacket ReadStartPacket(const AVPacket &packet, AVCodecID codec_id,
+                                       int length_size, int64_t pts);
+
+/**
+ * @brief Where decoding from the start of an H.264 or HEVC stream starts, and the packets that it
+ * does not output.
+ */
+struct DecodableStart {
+  int first = 0;              // decoding position of the packet that decoding starts at
+  std::vector<int> left_out;  // sorted decoding positions of the packets left out: those before
+                              // `first`, and the RASL pictures of an HEVC CRA or BLA start
+};
+
+/**
+ * @brief Where a decoder that starts at the beginning of an H.264 or HEVC stream starts, and the
+ * packets that it does not output, as they refer to pictures that are not in the stream.
+ *
+ * HEVC: decoding starts at the first IRAP picture; after a CRA or BLA picture, its RASL pictures
+ * (until the next IRAP picture) are left out too. A stream without an IRAP picture is read whole.
+ *
+ * H.264: decoding starts at the first IDR picture, which has no leading pictures. A stream without
+ * an IDR picture is read whole.
+ *
+ * @param packets The packets of the stream in decoding order: their positions are the decoding
+ *        positions (IndexEntry::decode_idx)
+ */
+DLL_PUBLIC DecodableStart FindDecodableStart(AVCodecID codec_id, span<const StartPacket> packets);
+
+/**
+ * @brief The parameter set NAL units of an H.264 (SPS, PPS) or HEVC (VPS, SPS, PPS) packet, each
+ * after a start code (Annex B): what a decoder needs of a packet that it does not decode.
+ *
+ * @param length_size The size of the length before each NAL unit, or 0 for start codes
+ *        (see NalLengthSize)
+ */
+DLL_PUBLIC std::vector<uint8_t> ParameterSets(const AVPacket &packet, AVCodecID codec_id,
+                                              int length_size);
 
 /**
  * @brief Whether av_seek_frame takes a presentation timestamp (pts) for this demuxer, rather than a
@@ -434,7 +561,8 @@ class DLL_PUBLIC FramesDecoderBase {
   /**
    * @brief Where a decoder is, for estimating its work: the frame it returns next (as
    * NextFrameIdx, -1 after the last one) and the decoding position of the last picture it
-   * decoded (-1: none).
+   * decoded (-1: none). A decoder that opens the file is at PositionAt(index, 0), which skips the
+   * lead-in (see FrameIndex::first_decode_idx).
    */
   struct DecodePosition {
     int next_frame = 0;

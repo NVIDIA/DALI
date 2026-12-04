@@ -2051,15 +2051,21 @@ def non_idr_reference_frames(codec):
     decoder's there: 6-16% of the values differ by more than 2 levels, which makes a tolerance
     hide anything below that. With the same conversion only the floating point rounding differs.
     """
-    container = av.open(non_idr_videos[codec])
+    return pyav_bt601_frames(non_idr_videos[codec])
+
+
+def pyav_bt601_frames(path):
+    """The frames that PyAV decodes, converted to RGB like the GPU video decoder (see
+    non_idr_reference_frames)"""
     frames = []
-    for frame in container.decode(container.streams.video[0]):
-        h, w = frame.height, frame.width
-        planes = frame.to_ndarray(format="yuv420p")
-        y = planes[:h].astype(np.float32)
-        u = planes[h : h + h // 4].reshape(h // 2, w // 2).astype(np.float32)
-        v = planes[h + h // 4 :].reshape(h // 2, w // 2).astype(np.float32)
-        frames.append(yuv420_to_rgb_bt601(y, u, v))
+    with av.open(path) as container:
+        for frame in container.decode(container.streams.video[0]):
+            h, w = frame.height, frame.width
+            planes = frame.to_ndarray(format="yuv420p")
+            y = planes[:h].astype(np.float32)
+            u = planes[h : h + h // 4].reshape(h // 2, w // 2).astype(np.float32)
+            v = planes[h + h // 4 :].reshape(h // 2, w // 2).astype(np.float32)
+            frames.append(yuv420_to_rgb_bt601(y, u, v))
     return np.stack(frames)
 
 
@@ -2171,6 +2177,148 @@ def test_non_idr_keyframes_warm_seeks(codec, sequence_length=4):
         assert_non_idr_frames_equal(
             frames, expected[start : start + sequence_length], start, f"{codec}, sequence {start}"
         )
+
+
+# Streams that start with pictures that no decoder can output, as they refer to pictures that are
+# not in the stream: DALI returns the frames that FFmpeg (PyAV) decodes from the start of the
+# stream (files in DALI_extra db/video/decodable_start, see its README)
+class DecodableStart(Enum):
+    H264_MID_GOP = "mpegts/test_1_mid_gop.ts"  # two pictures before an IDR picture
+    H264_MID_GOP_AVI = "decodable_start/h264_mid_gop.avi"  # the same in AVI
+    HEVC_CRA = "decodable_start/hevc_cra.ts"  # a CRA picture first, then its RASL pictures
+    HEVC_MID_GOP = "decodable_start/hevc_mid_gop.ts"  # pictures before a CRA picture
+    HEVC_RADL = "decodable_start/hevc_radl.ts"  # pictures before an IDR_W_RADL picture
+    H264_GDR_THEN_IDR = "decodable_start/h264_gdr_then_idr.ts"  # GDR recovery points, then an IDR
+    # an I-picture with a recovery point and its leading pictures, then an IDR picture, in AVI
+    H264_OPEN_GOP_THEN_IDR_AVI = "decodable_start/h264_open_gop_then_idr.avi"
+
+
+# case: (packets, frames, whether to seek in it)
+decodable_start_cases = {
+    DecodableStart.H264_MID_GOP: (42, 40, True),
+    DecodableStart.H264_MID_GOP_AVI: (42, 40, True),
+    DecodableStart.HEVC_CRA: (54, 52, True),
+    DecodableStart.HEVC_MID_GOP: (63, 52, True),
+    DecodableStart.HEVC_RADL: (63, 42, True),
+    DecodableStart.H264_GDR_THEN_IDR: (127, 64, True),
+    DecodableStart.H264_OPEN_GOP_THEN_IDR_AVI: (67, 64, True),
+}
+
+# PyAV also outputs pictures before the start: the made-up pictures before an HEVC IRAP picture,
+# those from an H.264 recovery point with a count, or from one that is not an IDR picture in AVI
+decodable_start_pyav_outputs_more = {
+    DecodableStart.HEVC_MID_GOP,
+    DecodableStart.HEVC_RADL,
+    DecodableStart.H264_GDR_THEN_IDR,
+    DecodableStart.H264_OPEN_GOP_THEN_IDR_AVI,
+}
+
+
+def video_path(case):
+    return os.path.join(get_dali_extra_path(), "db/video", case.value)
+
+
+@lru_cache(maxsize=None)
+def decodable_start_reference(case):
+    """The frames that DALI is to return for the case: the last ones that PyAV decodes, as DALI
+    leaves out only pictures shown before the start (read-only, as they are shared by the tests)"""
+    _, frames, _ = decodable_start_cases[case]
+    decoded = pyav_bt601_frames(video_path(case))
+    assert len(decoded) >= frames, (case, len(decoded), frames)
+    decoded = decoded[len(decoded) - frames :]
+    decoded.flags.writeable = False
+    return decoded
+
+
+def assert_frames_match_pyav(frames, frame_nums, reference, what):
+    """frames[i] is the frame frame_nums[i] that PyAV decodes: the same conversion to RGB, so that
+    only its rounding differs (by at most 1 in each value, while the frames next to each other
+    differ by more than 1.5 on average, see test_decodable_start_fixture)"""
+    assert len(frames) == len(frame_nums), (what, len(frames), len(frame_nums))
+    for frame, num in zip(frames, frame_nums):
+        assert frame.shape == reference[num].shape, (what, num, frame.shape)
+        diff = np.abs(frame.astype(np.int32) - reference[num].astype(np.int32)).max()
+        assert diff <= 1, f"{what}: frame {num} differs from PyAV's by up to {diff}"
+
+
+def decoder_pipe(path, frames=None):
+    """The mixed video decoder of the whole file, or of these frames"""
+
+    @pipeline_def(batch_size=1, num_threads=1, device_id=0)
+    def pipe():
+        encoded = fn.external_source(
+            source=lambda: [np.fromfile(path, dtype=np.uint8)], dtype=types.UINT8
+        )
+        return fn.decoders.video(encoded, device="mixed", frames=frames)
+
+    return pipe()
+
+
+@params(*decodable_start_cases)
+def test_decodable_start_fixture(case):
+    """The file has the packets, PyAV decodes the frames, and the frames next to each other differ
+    enough for the tests below to tell them apart"""
+    packets, frames, _ = decodable_start_cases[case]
+    with av.open(video_path(case)) as container:
+        assert len([p for p in container.demux(video=0) if p.size]) == packets
+    if case not in decodable_start_pyav_outputs_more:
+        with av.open(video_path(case)) as container:
+            decoded = sum(1 for _ in container.decode(video=0))
+        assert decoded == frames, decoded
+    reference = decodable_start_reference(case)
+    neighbours = np.abs(reference[1:].astype(np.int32) - reference[:-1].astype(np.int32))
+    assert neighbours.mean(axis=(1, 2, 3)).min() > 1.5
+
+
+@params(*decodable_start_cases)
+def test_decodable_start_decoder(case):
+    """The decoder returns the frames that PyAV decodes, read in a row and picked out of order"""
+    skip_if_m60()
+    reference = decodable_start_reference(case)
+    n = len(reference)
+    path = video_path(case)
+    (all_frames,) = decoder_pipe(path).run()
+    all_frames = np.array(all_frames.as_cpu()[0])
+    assert len(all_frames) == n, f"{len(all_frames)} frames, PyAV decodes {n}"
+    assert_frames_match_pyav(all_frames, range(n), reference, f"{case}: in a row")
+    if decodable_start_cases[case][2]:
+        picked = [n - 1, 0, n // 2, 1, 2, 3, min(25, n - 1), 13, n - 2, 0]
+        (picked_frames,) = decoder_pipe(path, picked).run()
+        picked_frames = np.array(picked_frames.as_cpu()[0])
+        assert_frames_match_pyav(picked_frames, picked, reference, f"{case}: picked")
+
+
+@params(*[c for c in decodable_start_cases if decodable_start_cases[c][2]])
+def test_decodable_start_reader(case, sequence_length=4):
+    """The reader's epoch has the frames that PyAV decodes, and each sample has them, in a random
+    order of the samples"""
+    skip_if_m60()
+    batch_size = 3
+    reference = decodable_start_reference(case)
+    n = len(reference)
+
+    @pipeline_def(batch_size=batch_size, num_threads=2, device_id=0, seed=1234)
+    def reader_pipe():
+        videos, frame_nums = fn.experimental.readers.video(
+            device="gpu",
+            filenames=[video_path(case)],
+            sequence_length=sequence_length,
+            step=1,
+            random_shuffle=True,
+            initial_fill=10,
+            enable_frame_num="sequence",
+            name="Reader",
+        )
+        return videos, frame_nums
+
+    pipe = reader_pipe()
+    epoch_size = pipe.epoch_size("Reader")
+    assert epoch_size == n - sequence_length + 1, f"{epoch_size} samples, PyAV decodes {n}"
+    for _ in range(-(-epoch_size // batch_size)):
+        videos, frame_nums = (out.as_cpu() for out in pipe.run())
+        for i in range(batch_size):
+            nums = np.array(frame_nums[i]).reshape(-1).tolist()
+            assert_frames_match_pyav(np.array(videos[i]), nums, reference, f"{case}: reader")
 
 
 # Frames are compared subsampled by this factor in each dimension: small enough to keep every file
