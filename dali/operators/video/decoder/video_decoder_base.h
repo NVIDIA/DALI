@@ -117,6 +117,30 @@ class DLL_PUBLIC VideoDecoderBase : public Operator<Backend> {
       end_frame_.Acquire(spec_, ws, batch_size);
     if (frames_.HasValue())
       frames_.Acquire(spec_, ws, batch_size);
+    for (int s = 0; s < batch_size; s++)
+      ValidateArguments(s);
+  }
+
+  // A zero stride divides by zero; a negative stride or sequence length gives a negative shape
+  void ValidateArguments(int sample_idx) const {
+    if (stride_.HasValue()) {
+      int stride = stride_[sample_idx].data[0];
+      DALI_ENFORCE(stride >= 1, make_string("stride must be greater than 0, got ", stride,
+                                            " for sample #", sample_idx, "."));
+    }
+    if (sequence_length_.HasValue()) {
+      int seq_len = sequence_length_[sample_idx].data[0];
+      DALI_ENFORCE(seq_len >= 1, make_string("sequence_length must be at least 1, got ", seq_len,
+                                             " for sample #", sample_idx, "."));
+    }
+    if (frames_.HasValue()) {
+      const auto &frames = frames_[sample_idx];
+      for (int i = 0; i < frames.shape[0]; i++) {
+        DALI_ENFORCE(frames.data[i] >= 0,
+                     make_string("frames must not contain negative indices, got ", frames.data[i],
+                                 " at position ", i, " for sample #", sample_idx, "."));
+      }
+    }
   }
 
   /**

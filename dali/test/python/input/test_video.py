@@ -1,4 +1,4 @@
-# Copyright (c) 2022-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2022-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -253,6 +253,27 @@ def test_video_input_input_queue(device, n_test_files):
         RuntimeError,
         glob="No data was provided to the InputOperator. Make sure to feed it properly.",
     ):
+        input_pipe.run()
+
+
+@params(*itertools.product(device_values, (0, -3)))
+def test_video_input_invalid_sequence_length(device, sequence_length):
+    """
+    sequence_length < 1 used to divide by zero (SIGFPE) or give an out-of-bounds shape.
+    """
+    input_name = "VIDEO_INPUT"
+    with assert_raises(
+        RuntimeError, glob=f"*sequence_length must be at least 1, got {sequence_length}*"
+    ):
+        input_pipe = video_input_pipeline(
+            input_name=input_name,
+            batch_size=2,
+            sequence_length=sequence_length,
+            device=device,
+            **common_pipeline_params,
+        )
+        input_pipe.build()
+        input_pipe.feed_input(input_name, np.array([[files[0]]]))
         input_pipe.run()
 
 

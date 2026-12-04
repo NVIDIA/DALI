@@ -1222,6 +1222,53 @@ def test_incompatible_args(device):
             pipe.build()
 
 
+@cartesian_params(
+    ("cpu", "mixed"),
+    (
+        # stride=0 used to divide by zero (SIGFPE), with or without the other arguments
+        (dict(stride=0), "stride must be greater than 0, got 0"),
+        (dict(stride=0, end_frame=10), "stride must be greater than 0, got 0"),
+        (dict(stride=0, sequence_length=3), "stride must be greater than 0, got 0"),
+        # a negative stride gave a negative shape or, padded, wrote past the output buffer
+        (dict(stride=-1, sequence_length=3), "stride must be greater than 0, got -1"),
+        (dict(sequence_length=-2), "sequence_length must be at least 1, got -2"),
+        (dict(frames=[0, -1, 2]), "frames must not contain negative indices, got -1"),
+    ),
+)
+def test_invalid_frame_selection_args(device, args_and_error):
+    skip_if_m60()
+    args, error = args_and_error
+    encoded = np.fromfile(cfr_files[0], dtype=np.uint8)
+
+    @pipeline_def(batch_size=1, num_threads=2, device_id=0)
+    def pipeline():
+        data = fn.external_source(source=lambda: [encoded], device="cpu")
+        return fn.experimental.decoders.video(data, device=device, **args)
+
+    pipe = pipeline()
+    with assert_raises(RuntimeError, glob=f"*{error}*"):
+        pipe.run()
+
+
+@params("cpu", "mixed")
+def test_invalid_per_sample_stride(device):
+    """The arguments are checked per sample: only the second sample is invalid"""
+    skip_if_m60()
+    encoded = np.fromfile(cfr_files[0], dtype=np.uint8)
+
+    @pipeline_def(batch_size=2, num_threads=2, device_id=0)
+    def pipeline():
+        data = fn.external_source(source=lambda: [encoded, encoded], device="cpu")
+        stride = fn.external_source(
+            source=lambda: [np.array(2, dtype=np.int32), np.array(0, dtype=np.int32)]
+        )
+        return fn.experimental.decoders.video(data, device=device, stride=stride)
+
+    pipe = pipeline()
+    with assert_raises(RuntimeError, glob="*stride must be greater than 0, got 0 for sample #1*"):
+        pipe.run()
+
+
 @params("cpu", "mixed")
 def test_multichannel_fill_value(device):
     skip_if_m60()
