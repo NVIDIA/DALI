@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -45,9 +45,21 @@ This operator combines the features of ``readers.video`` and ``resize``.
   slightly off. Use ``experimental.readers.video``, which converts BT.709
   streams with the BT.709 matrix, for a correct conversion in this case. Streams that use any
   other matrix (for example BT.2020) are converted with BT.601 by both readers.
+
+.. note::
+  ``experimental.readers.video`` followed by ``resize`` will replace this operator. The
+  documentation of ``experimental.readers.video`` lists the differences from ``readers.video``.
 )code")
   .NumInput(0)
   .OutputFn(detail::VideoReaderOutputFn)
+  // `dtype` is deprecated in readers.video, but not here: the type of the resized output stays
+  // an option. It is declared here, so that it does not come from ResamplingFilterAttr, which
+  // has no default.
+  .AddOptionalTypeArg("dtype",
+      R"(Output data type.
+
+Supported types: ``UINT8`` or ``FLOAT``.)",
+      DALI_UINT8)
   .AddParent("VideoReader")
   .AddParent("ResizeAttr")
   .AddParent("ResamplingFilterAttr");

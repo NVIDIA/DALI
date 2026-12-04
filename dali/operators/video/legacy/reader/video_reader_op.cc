@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2017-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -88,7 +88,11 @@ This class only supports constant frame rate videos.
   video stream says. The colors of streams that use the BT.709 matrix (common in HD video) will be
   slightly off. Use ``experimental.readers.video``, which converts BT.709
   streams with the BT.709 matrix, for a correct conversion in this case. Streams that use any
-  other matrix (for example BT.2020) are converted with BT.601 by both readers.)code")
+  other matrix (for example BT.2020) are converted with BT.601 by both readers.
+
+.. note::
+  ``experimental.readers.video`` will replace this operator. It accepts the arguments of this
+  one, except `dtype` and `normalized`, and its documentation lists the remaining differences.)code")
   .NumInput(0)
   .OutputFn(detail::VideoReaderOutputFn)
   .AddOptionalArg("filenames",
@@ -204,6 +208,18 @@ timestamps are correlated with displayed video frames.
 of frames at the very end of the video.
 
 Redundant frames are zeroed. Corresponding time stamps and frame numbers are set to -1.)code", false)
+  .DeprecateArg("dtype", "2.6", false,
+      R"code(The argument `dtype` is deprecated. Convert the ``UINT8`` output instead:
+``fn.cast(video, dtype=types.FLOAT)`` gives the ``FLOAT`` values, up to 8-bit rounding.
+`fn.experimental.readers.video`, which will replace this operator, outputs ``UINT8`` only.)code")
+  .DeprecateArg("normalized", "2.6", false,
+      R"code(The argument `normalized` is deprecated. Divide the ``UINT8`` output by 255
+instead: ``video / 255`` gives the normalized values, up to 8-bit rounding. The experimental video
+readers, which will replace the legacy ones, do not have this argument.)code")
+  .DeprecateArg("additional_decode_surfaces", "2.6", false,
+      R"code(The argument `additional_decode_surfaces` is deprecated. The experimental video
+readers, which will replace the legacy ones, manage the decode surfaces themselves and ignore this
+argument.)code")
   .AddParent("LoaderBase");
 
 
