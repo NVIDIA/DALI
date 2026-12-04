@@ -2173,8 +2173,17 @@ class DecodableStart(Enum):
     H264_GDR_THEN_IDR = "decodable_start/h264_gdr_then_idr.ts"  # GDR recovery points, then an IDR
     # an I-picture with a recovery point and its leading pictures, then an IDR picture, in AVI
     H264_OPEN_GOP_THEN_IDR_AVI = "decodable_start/h264_open_gop_then_idr.avi"
-    H264_OPEN_GOP = "decodable_start/h264_open_gop.ts"  # no IDR picture, pictures before the first
+    # an I-picture with a recovery point, then pictures shown before it; no IDR picture
+    H264_OPEN_GOP = "decodable_start/h264_open_gop.ts"
     H264_NO_INTRA = "decodable_start/h264_no_intra.ts"  # no IDR picture, no I-picture
+    # the same as H264_OPEN_GOP without the recovery point: it starts at the first I-picture
+    H264_NO_RECOVERY_POINT = "decodable_start/h264_no_recovery_point.ts"
+    # pictures before the first I-picture, which has no recovery point
+    H264_INTRA_AFTER_LEAD_IN = "decodable_start/h264_intra_after_lead_in.ts"
+    # an I-picture without a recovery point, then one with a recovery point
+    H264_INTRA_BEFORE_RECOVERY_POINT = "decodable_start/h264_intra_before_recovery_point.ts"
+    # the SPS and PPS only in the pictures before the recovery point
+    H264_PARAMETER_SETS_IN_LEAD_IN = "decodable_start/h264_parameter_sets_in_lead_in.ts"
 
 
 # case: (packets, frames or None if indexing raises an error, the case whose PyAV frames are the
@@ -2187,8 +2196,12 @@ decodable_start_cases = {
     DecodableStart.HEVC_RADL: (63, 42, None, True),
     DecodableStart.H264_GDR_THEN_IDR: (127, 64, None, True),
     DecodableStart.H264_OPEN_GOP_THEN_IDR_AVI: (67, 64, None, True),
-    DecodableStart.H264_OPEN_GOP: (54, None, None, False),
+    DecodableStart.H264_OPEN_GOP: (54, 52, None, True),
     DecodableStart.H264_NO_INTRA: (9, None, None, False),
+    DecodableStart.H264_NO_RECOVERY_POINT: (54, 52, DecodableStart.H264_OPEN_GOP, True),
+    DecodableStart.H264_INTRA_AFTER_LEAD_IN: (63, 52, DecodableStart.H264_OPEN_GOP, True),
+    DecodableStart.H264_INTRA_BEFORE_RECOVERY_POINT: (63, 40, None, True),
+    DecodableStart.H264_PARAMETER_SETS_IN_LEAD_IN: (63, 52, None, False),
 }
 
 # PyAV also outputs pictures before the start: the made-up pictures before an HEVC IRAP picture,
@@ -2329,11 +2342,11 @@ def test_decodable_start_error(case):
             device="gpu", filenames=[path], sequence_length=1, name="Reader"
         )
 
-    with assert_raises(RuntimeError, regex="has no IDR picture"):
+    with assert_raises(RuntimeError, regex="no picture that decoding can start from"):
         pipe = reader_pipe()
         pipe.build()
         pipe.run()
-    with assert_raises(RuntimeError, regex="has no IDR picture"):
+    with assert_raises(RuntimeError, regex="no picture that decoding can start from"):
         decoder_pipe(path).run()
 
 

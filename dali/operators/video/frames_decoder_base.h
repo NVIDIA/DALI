@@ -114,7 +114,8 @@ struct FrameIndex {
   int first_decode_idx = 0;
   /**
    * @brief The packets that the index leaves out, sorted: the lead-in and, after the start, the
-   * HEVC RASL pictures of a CRA or BLA start. The GPU decoder does not send them to the parser.
+   * HEVC RASL pictures of a CRA or BLA start or the H.264 leading pictures of a start that is not
+   * an IDR picture. The GPU decoder does not send them to the parser.
    */
   std::vector<detail::PacketKeyType> left_out_packets;
 
@@ -273,6 +274,12 @@ static void DestroyAvObject(AVBSFContext **bsf) {
   av_bsf_free(bsf);
 }
 
+static void DestroyAvObject(AVCodecParserContext **parser) {
+  assert(*parser != nullptr);
+  av_parser_close(*parser);
+  *parser = nullptr;
+}
+
 template <typename T>
 class AVUniquePtr : public UniqueHandle<T *, AVUniquePtr<T>> {
  public:
@@ -357,7 +364,33 @@ DLL_PUBLIC bool HasKeyframeNal(const AVPacket &packet, AVCodecID codec_id, int l
 struct StartPacket {
   int64_t pts = 0;    // as the index has it (its pts, or its dts without one)
   int nal_type = -1;  // the type of its first slice (VCL NAL unit); -1 if it has none
-  bool key = false;   // AV_PKT_FLAG_KEY from the demuxer
+  // H.264, from FFmpeg's parser (see H264PictureParser), if it knew the picture's parameter sets.
+  // BuildIndex reads them only up to the first packet that decoding can start from.
+  bool random_access = false;  // a keyframe to FFmpeg's parser whose first slice is an I slice
+  bool intra = false;          // the first slice is an I slice
+};
+
+/**
+ * @brief FFmpeg's H.264 parser (av_parser_parse2), fed the packets of a stream in decoding order,
+ * as the demuxer gives them (with avcC extradata, length-prefixed NAL units).
+ */
+class DLL_PUBLIC H264PictureParser {
+ public:
+  /** @brief What the parser tells of the picture of a packet */
+  struct Picture {
+    bool parsed = false;  // it read the slice header: it knew the SPS and PPS
+    bool key = false;     // key_frame: an IDR picture, a recovery point SEI message, or an
+                          // I-picture that its heuristic flags
+    bool intra = false;   // pict_type is I: the first slice is an I slice (only if `parsed`)
+  };
+
+  explicit H264PictureParser(const AVCodecParameters &par);
+  /** @brief Parses the next packet of the stream (in decoding order) */
+  Picture Parse(const AVPacket &packet);
+
+ private:
+  AVUniquePtr<AVCodecContext> ctx_;
+  AVUniquePtr<AVCodecParserContext> parser_;
 };
 
 /**
@@ -377,7 +410,8 @@ DLL_PUBLIC StartPacket ReadStartPacket(const AVPacket &packet, AVCodecID codec_i
 struct DecodableStart {
   int first = 0;              // decoding position of the packet that decoding starts at
   std::vector<int> left_out;  // sorted decoding positions of the packets left out: those before
-                              // `first`, and the RASL pictures of an HEVC CRA or BLA start
+                              // `first`, and its leading pictures (HEVC RASL, H.264, see
+                              // FindDecodableStart)
 };
 
 /**
@@ -387,11 +421,12 @@ struct DecodableStart {
  * HEVC: decoding starts at the first IRAP picture; after a CRA or BLA picture, its RASL pictures
  * (until the next IRAP picture) are left out too. A stream without an IRAP picture is read whole.
  *
- * H.264: decoding starts at the first IDR picture, which has no leading pictures. A stream without
- * an IDR picture whose first packet is a keyframe (AV_PKT_FLAG_KEY) with no picture shown before
- * it (by its timestamp) is read from that packet. That flag is also set on a recovery point that
- * is not an I picture (gradual decoding refresh), which a decoder may not output; this is not told
- * apart here. Otherwise, without an IDR picture, where decoding starts is not known: std::nullopt.
+ * H.264: decoding starts at the first IDR picture or `random_access` picture (a recovery point on
+ * a P-picture, from a gradual decoding refresh, is not a start). Without one, it starts at the
+ * first `intra` picture. After a start that is not an IDR picture, the pictures up to the next
+ * start that are shown before it (by their timestamps) are left out: they are its leading
+ * pictures. Timestamps in decoding order do not tell these, so there decoding starts only at an
+ * IDR picture. Without a start: std::nullopt.
  *
  * @param packets The packets of the stream in decoding order: their positions are the decoding
  *        positions (IndexEntry::decode_idx)
