@@ -296,15 +296,24 @@ constexpr std::array<AVCodecID, 3> kCpuCodecs = {
 
 }  // namespace
 
-bool FramesDecoderCpu::IsCodecSupported(AVCodecID codec_id, bool warn) {
+std::string FramesDecoderCpu::UnsupportedCodecReason(AVCodecID codec_id) {
   if (std::find(kCpuCodecs.begin(), kCpuCodecs.end(), codec_id) == kCpuCodecs.end()) {
-    if (warn)
-      DALI_WARN(make_string("Codec ", codec_id, " (", avcodec_get_name(codec_id),
-                            ") is not supported by the CPU variant of this operator."));
-    return false;
+    return make_string("Codec ", codec_id, " (", avcodec_get_name(codec_id),
+                       ") is not supported by the CPU variant of this operator.");
   }
+  if (!avcodec_find_decoder(codec_id)) {
+    return make_string("Codec ", avcodec_get_name(codec_id),
+                       " is not supported by the CPU variant of this operator: FFmpeg has no "
+                       "decoder for it.");
+  }
+  return {};
+}
 
-  return avcodec_find_decoder(codec_id) != nullptr;
+bool FramesDecoderCpu::IsCodecSupported(AVCodecID codec_id, bool warn) {
+  std::string reason = UnsupportedCodecReason(codec_id);
+  if (!reason.empty() && warn)
+    DALI_WARN(reason);
+  return reason.empty();
 }
 
 std::vector<AVCodecID> FramesDecoderCpu::SupportedCodecs() {
