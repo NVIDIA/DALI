@@ -1203,18 +1203,35 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
 
 void FramesDecoderGpu::SendParameterSets() {
   auto codec_id = codec_params_->codec_id;
-  if (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC)
-    ParseParameterSets(detail::ParameterSets(*packet_, codec_id, nal_length_size_));
+  if (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC) {
+    auto parameter_sets = detail::ParameterSets(*packet_, codec_id, nal_length_size_);
+    ParseParameterSets(parameter_sets.data(), parameter_sets.size());
+  }
 }
 
-void FramesDecoderGpu::ParseParameterSets(const std::vector<uint8_t> &parameter_sets) {
-  if (parameter_sets.empty())
+void FramesDecoderGpu::SendExtradataParameterSets() {
+  // h264_mp4toannexb writes the SPS and PPS of avcC extradata in Annex B to its output extradata
+  // when it is initialized. HEVC needs nothing: hevc_mp4toannexb adds the parameter sets before
+  // every IRAP picture, and HEVC decoding always starts at one.
+  if (codec_params_->codec_id != AV_CODEC_ID_H264 || nal_length_size_ == 0 ||
+      strcmp(bsfc_->filter->name, "h264_mp4toannexb") != 0)
+    return;
+  int nal_type;
+  if (detail::HasKeyframeNal(*packet_, AV_CODEC_ID_H264, nal_length_size_, &nal_type))
+    return;  // an IDR picture: the filter adds them itself
+  LOG_LINE << "Sending the parameter sets of the extradata before packet " << packet_->pts
+           << std::endl;
+  ParseParameterSets(bsfc_->par_out->extradata, bsfc_->par_out->extradata_size);
+}
+
+void FramesDecoderGpu::ParseParameterSets(const uint8_t *data, size_t size) {
+  if (size == 0)
     return;
   // In Annex B already, and without a picture: no label, and no decode callback
   CUVIDSOURCEDATAPACKET *packet = &nvdecode_state_->packet;
   memset(packet, 0, sizeof(CUVIDSOURCEDATAPACKET));
-  packet->payload = parameter_sets.data();
-  packet->payload_size = parameter_sets.size();
+  packet->payload = data;
+  packet->payload_size = size;
   ParseVideoData(packet);
 }
 
@@ -1243,6 +1260,15 @@ void FramesDecoderGpu::ParseVideoData(CUVIDSOURCEDATAPACKET *packet) {
 bool FramesDecoderGpu::SendFrameToParser() {
   if (packet_->stream_index != stream_id_) {
     return false;
+  }
+
+  // h264_mp4toannexb adds the SPS and PPS of avcC extradata only before IDR pictures: decoding
+  // that starts at another picture (e.g. in a file cut at an open-GOP keyframe, or after a seek to
+  // one) gets them here, before the parameter sets of any packet left out, which then take
+  // precedence
+  if (first_packet_) {
+    first_packet_ = false;
+    SendExtradataParameterSets();
   }
 
   // Packets that the index leaves out refer to pictures that are not in the stream (see
@@ -1635,6 +1661,7 @@ void FramesDecoderGpu::Reset() {
 void FramesDecoderGpu::Flush() {
   LOG_LINE << "Flush" << std::endl;
   SendLastPacket(true);
+  first_packet_ = true;
   more_frames_to_decode_ = true;
   frame_index_if_no_pts_ = 0;
   has_last_frame_ = false;

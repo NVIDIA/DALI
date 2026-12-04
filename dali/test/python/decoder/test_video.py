@@ -2184,6 +2184,8 @@ class DecodableStart(Enum):
     H264_INTRA_BEFORE_RECOVERY_POINT = "decodable_start/h264_intra_before_recovery_point.ts"
     # the SPS and PPS only in the pictures before the recovery point
     H264_PARAMETER_SETS_IN_LEAD_IN = "decodable_start/h264_parameter_sets_in_lead_in.ts"
+    # H264_OPEN_GOP in MP4: the SPS and PPS only in the avcC extradata
+    H264_OPEN_GOP_MP4 = "decodable_start/h264_open_gop.mp4"
 
 
 # case: (packets, frames or None if indexing raises an error, the case whose PyAV frames are the
@@ -2202,6 +2204,7 @@ decodable_start_cases = {
     DecodableStart.H264_INTRA_AFTER_LEAD_IN: (63, 52, DecodableStart.H264_OPEN_GOP, True),
     DecodableStart.H264_INTRA_BEFORE_RECOVERY_POINT: (63, 40, None, True),
     DecodableStart.H264_PARAMETER_SETS_IN_LEAD_IN: (63, 52, None, False),
+    DecodableStart.H264_OPEN_GOP_MP4: (54, 52, None, True),
 }
 
 # PyAV also outputs pictures before the start: the made-up pictures before an HEVC IRAP picture,
