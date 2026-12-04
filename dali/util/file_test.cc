@@ -207,7 +207,7 @@ void TestSizeOfReplacedFile(bool use_odirect) {
     ASSERT_EQ(write(new_fd, "the replacement", 15), 15);
   }
   ASSERT_EQ(rename(replacement.c_str(), path.c_str()), 0);
-  struct stat sb;
+  struct stat sb = {};
   ASSERT_EQ(stat(path.c_str(), &sb), 0);
   ASSERT_EQ(sb.st_size, 15);
 
