@@ -222,13 +222,14 @@ class ColorJitter(Operator):
             self.brightness, self.contrast, self.saturation, hue_degrees, fn.random.uniform
         )
 
-        data_input = fn.color_twist(
-            data_input,
-            brightness=brightness,
-            saturation=saturation,
-            hue=hue,
-            device=self.device,
-        )
+        if self.brightness != (1.0, 1.0) or self.saturation != (1.0, 1.0) or any(hue_degrees):
+            data_input = fn.color_twist(
+                data_input,
+                brightness=brightness,
+                saturation=saturation,
+                hue=hue,
+                device=self.device,
+            )
 
         if self.contrast != (1.0, 1.0):
             # torchvision blends towards the mean of the grayscale image, while fn.color_twist
@@ -236,8 +237,12 @@ class ColorJitter(Operator):
             # for uint8 and float inputs alike (color_space_conversion accepts only uint8), and a
             # full reduction of it is faster than a per-channel reduction of the HWC image.
             gray = fn.coord_transform(data_input, M=[0.299, 0.587, 0.114], dtype=dali.types.FLOAT)
-            gray_mean = fn.reductions.mean(gray)
-            data_input = fn.contrast(data_input, contrast=contrast, contrast_center=gray_mean.cpu())
+            # fn.reductions.mean rejects empty images on the GPU, so divide the sum by H x W
+            # clamped to 1. Compose passes HWC samples.
+            shape = gray.shape(dtype=dali.types.FLOAT)
+            num_pixels = dali.math.max(shape[0] * shape[1], 1.0)
+            gray_mean = fn.reductions.sum(gray).cpu() / num_pixels
+            data_input = fn.contrast(data_input, contrast=contrast, contrast_center=gray_mean)
 
         return data_input
 

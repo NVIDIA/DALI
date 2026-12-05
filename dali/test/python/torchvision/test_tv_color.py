@@ -282,7 +282,8 @@ def test_colorjitter_contrast_matches_torchvision(contrast, device):
             ), f"contrast={contrast} differs from torchvision by more than 1: {fn}"
 
             x_float = transforms.functional.pil_to_tensor(x) / 255
-            expected = transforms.functional.adjust_contrast(x_float, contrast) * 255
+            # The PIL output floors the floats (see to_pil_image).
+            expected = (transforms.functional.adjust_contrast(x_float, contrast) * 255).floor()
             actual = transforms.functional.pil_to_tensor(cj_float(x)).float()
             assert verify_non_one_off(
                 actual, expected
@@ -315,6 +316,13 @@ def test_colorjitter_contrast_after_brightness_matches_torchvision(contrast, dev
         assert verify_non_one_off(
             actual, expected
         ), f"brightness={brightness}, contrast={contrast} differs from torchvision: {fn}"
+
+
+@params("cpu", "gpu")
+def test_colorjitter_contrast_empty_image(device):
+    cj = Compose([ColorJitter(contrast=(0.5, 0.5), device=device)])
+    out = cj(Image.new("RGB", (5, 0)))
+    assert out.size == (5, 0)
 
 
 """
