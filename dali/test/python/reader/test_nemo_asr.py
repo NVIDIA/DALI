@@ -1,4 +1,4 @@
-# Copyright (c) 2021-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2021-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -22,6 +22,47 @@ import tempfile
 import os
 from test_audio_decoder_utils import generate_waveforms
 from test_utils import compare_pipelines
+from nose2.tools import params
+from nose_utils import assert_raises
+
+
+@params((1.0, 0.5), (1e300, 0.5), (0.5, 0.5), (0.0, 0.0))
+def test_invalid_audio_segment(offset, duration):
+    with tempfile.TemporaryDirectory() as root:
+        audio_path = os.path.join(root, "audio.wav")
+        scipy.io.wavfile.write(audio_path, 16000, np.zeros(8000, dtype=np.int16))
+        manifest_path = os.path.join(root, "manifest.json")
+        with open(manifest_path, "w") as manifest:
+            for entry_offset, entry_duration in [(offset, duration), (0.0, 0.5)]:
+                json.dump(
+                    {
+                        "audio_filepath": audio_path,
+                        "offset": entry_offset,
+                        "duration": entry_duration,
+                        "text": "test",
+                    },
+                    manifest,
+                )
+                manifest.write("\n")
+
+        @pipeline_def(batch_size=2, num_threads=1, device_id=None)
+        def segment_pipe():
+            return fn.readers.nemo_asr(
+                manifest_filepaths=[manifest_path],
+                dtype=types.FLOAT,
+                read_sample_rate=False,
+                read_text=False,
+            )
+
+        message = (
+            "Audio offset is past the end of the audio file"
+            if offset > 0.5
+            else "Audio segment must contain at least one sample"
+        )
+        with assert_raises(RuntimeError, glob=f"*{message}*"):
+            pipe = segment_pipe()
+            pipe.build()
+            pipe.run()
 
 
 def create_manifest_file(manifest_file, names, lengths, rates, texts):
@@ -70,6 +111,38 @@ def create_wav_files():
 
 
 create_wav_files()
+
+
+@params(-1.0, 1.0, 1e300)
+def test_audio_segment_duration_clipping(duration):
+    with tempfile.TemporaryDirectory() as root:
+        manifest_path = os.path.join(root, "manifest.json")
+        with open(manifest_path, "w") as manifest:
+            json.dump(
+                {
+                    "audio_filepath": names[0],
+                    "offset": 0.25,
+                    "duration": duration,
+                    "text": "test",
+                },
+                manifest,
+            )
+            manifest.write("\n")
+
+        @pipeline_def(batch_size=1, num_threads=1, device_id=None)
+        def segment_pipe():
+            return fn.readers.nemo_asr(
+                manifest_filepaths=[manifest_path],
+                dtype=types.INT16,
+                read_sample_rate=False,
+                read_text=False,
+            )
+
+        pipe = segment_pipe()
+        pipe.build()
+        audio = pipe.run()[0]
+        np.testing.assert_array_equal(audio.at(0), ref_i[0][int(0.25 * rates[0]) :, 0])
+
 
 ref_text_literal = [
     "dali test 1C",

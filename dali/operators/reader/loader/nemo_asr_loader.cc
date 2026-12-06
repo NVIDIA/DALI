@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -169,7 +169,9 @@ void NemoAsrLoader::ReadSample(AsrSample& sample) {
   int64_t offset, length;
   std::tie(offset, length) =
       ProcessOffsetAndLength(meta, entry.offset, entry.duration);
-  assert(0 < length && length <= meta.length && "Unexpected length");
+  DALI_ENFORCE(0 < length && length <= meta.length,
+               make_string("Audio segment must contain at least one sample: ",
+                           entry.audio_filepath));
   meta.length = length;
 
   sample.shape_ = DecodedAudioShape(meta, sample_rate_, downmix_);

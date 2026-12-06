@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,26 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cmath>
+#include <limits>
 #include "dali/operators/decoder/audio/audio_decoder_impl.h"
 #include "dali/kernels/signal/downmixing.h"
 
 namespace dali {
 
 std::pair<int64_t, int64_t> ProcessOffsetAndLength(const AudioMetadata &meta,
-                                                   double offset_sec, double length_sec) {
+                                               double offset_sec, double length_sec) {
+  DALI_ENFORCE(std::isfinite(offset_sec), "Audio offset must be finite.");
+  DALI_ENFORCE(std::isfinite(length_sec), "Audio duration must be finite.");
   int64_t offset = 0;
-  int64_t length = meta.length;
   if (offset_sec >= 0.0) {
-    offset = static_cast<int64_t>(offset_sec * meta.sample_rate);
+    double offset_samples = offset_sec * meta.sample_rate;
+    DALI_ENFORCE(offset_samples < static_cast<double>(std::numeric_limits<int64_t>::max()),
+                 "Audio offset is past the end of the audio file.");
+    offset = static_cast<int64_t>(offset_samples);
+    DALI_ENFORCE(offset <= meta.length, "Audio offset is past the end of the audio file.");
   }
 
+  int64_t length = meta.length - offset;
   if (length_sec >= 0.0) {
-    length = static_cast<int64_t>(length_sec * meta.sample_rate);
-  }
-
-  // Limit the duration to the bounds of the input
-  if ((offset + length) > meta.length) {
-    length = meta.length - offset;
+    double length_samples = length_sec * meta.sample_rate;
+    // Clip before converting to int64_t, so even very large durations are safe.
+    if (length_samples < length)
+      length = static_cast<int64_t>(length_samples);
   }
   return {offset, length};
 }
