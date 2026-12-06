@@ -55,9 +55,13 @@ def test_invalid_audio_segment(offset, duration):
             )
 
         message = (
-            "Audio offset is past the end of the audio file"
+            "Audio offset is past the end of the audio file. "
+            f"Got offset {offset:g} s; expected an offset within the file's "
+            "8000 samples at 16000 Hz."
             if offset > 0.5
-            else "Audio segment must contain at least one sample"
+            else "Audio segment must contain at least one sample. "
+            f"Requested offset {offset:g} s and duration {duration:g} s for file "
+            f"'{audio_path}' produced 0 samples; expected between 1 and 8000 samples."
         )
         with assert_raises(RuntimeError, glob=f"*{message}*"):
             pipe = segment_pipe()

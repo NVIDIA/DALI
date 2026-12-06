@@ -170,8 +170,10 @@ void NemoAsrLoader::ReadSample(AsrSample& sample) {
   std::tie(offset, length) =
       ProcessOffsetAndLength(meta, entry.offset, entry.duration);
   DALI_ENFORCE(0 < length && length <= meta.length,
-               make_string("Audio segment must contain at least one sample: ",
-                           entry.audio_filepath));
+               make_string("Audio segment must contain at least one sample. Requested offset ",
+                           entry.offset, " s and duration ", entry.duration, " s for file '",
+                           entry.audio_filepath, "' produced ", length,
+                           " samples; expected between 1 and ", meta.length, " samples."));
   meta.length = length;
 
   sample.shape_ = DecodedAudioShape(meta, sample_rate_, downmix_);

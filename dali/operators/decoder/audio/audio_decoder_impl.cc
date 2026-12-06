@@ -21,15 +21,22 @@ namespace dali {
 
 std::pair<int64_t, int64_t> ProcessOffsetAndLength(const AudioMetadata &meta,
                                                double offset_sec, double length_sec) {
-  DALI_ENFORCE(std::isfinite(offset_sec), "Audio offset must be finite.");
-  DALI_ENFORCE(std::isfinite(length_sec), "Audio duration must be finite.");
+  DALI_ENFORCE(std::isfinite(offset_sec),
+               make_string("Audio offset must be finite, got ", offset_sec, " s."));
+  DALI_ENFORCE(std::isfinite(length_sec),
+               make_string("Audio duration must be finite, got ", length_sec, " s."));
   int64_t offset = 0;
   if (offset_sec >= 0.0) {
     double offset_samples = offset_sec * meta.sample_rate;
     DALI_ENFORCE(offset_samples < static_cast<double>(std::numeric_limits<int64_t>::max()),
-                 "Audio offset is past the end of the audio file.");
+                 make_string("Audio offset is past the end of the audio file. Got offset ",
+                             offset_sec, " s; expected an offset within the file's ",
+                             meta.length, " samples at ", meta.sample_rate, " Hz."));
     offset = static_cast<int64_t>(offset_samples);
-    DALI_ENFORCE(offset <= meta.length, "Audio offset is past the end of the audio file.");
+    DALI_ENFORCE(offset <= meta.length,
+                 make_string("Audio offset is past the end of the audio file. Got offset ",
+                             offset_sec, " s; expected an offset within the file's ",
+                             meta.length, " samples at ", meta.sample_rate, " Hz."));
   }
 
   int64_t length = meta.length - offset;
