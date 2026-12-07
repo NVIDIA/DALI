@@ -117,7 +117,7 @@ size_t ODirectFileStream::Read(void *buffer, size_t n_bytes) {
 size_t ODirectFileStream::Size() const {
   // Query the open descriptor, not the path: the path may name another file by now, and the size
   // must describe the file that ReadAt/Read will actually read.
-  struct stat sb;
+  struct stat sb = {};
   if (fstat(fd_, &sb) == -1) {
     DALI_FAIL("Unable to stat file " + path_ + ": " + std::strerror(errno));
   }

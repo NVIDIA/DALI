@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 #include "dali/operators/reader/numpy_reader_op.h"
 #include "dali/pipeline/util/thread_pool.h"
@@ -32,22 +33,24 @@ namespace {
 
 constexpr size_t kAlignment = 4096;
 constexpr size_t kChunkSize = 4 * kAlignment;
-// The header is padded so that the payload starts at an aligned offset.
-constexpr size_t kDataOffset = kAlignment;
+// Where np.save puts the payload of the arrays used here: it pads the header to a multiple of
+// 64 bytes, not to the O_DIRECT alignment.
+constexpr size_t kNpSaveDataOffset = 128;
 
 uint8_t PayloadByte(size_t i) {
   return static_cast<uint8_t>(i % 251 + 1);  // never 0, to tell it from a hole or zeroed memory
 }
 
-// A NumPy file holding a 1D uint8 array of `payload_len` bytes, starting at kDataOffset.
-std::vector<uint8_t> MakeNpy(size_t payload_len) {
+// A NumPy file holding a 1D uint8 array of `payload_len` bytes, starting at `data_offset`.
+std::vector<uint8_t> MakeNpy(size_t data_offset, size_t payload_len) {
   std::string header("\x93NUMPY\x01\x00", 8);
-  size_t header_len = kDataOffset - header.size() - 2;
+  size_t header_len = data_offset - header.size() - 2;
   header += static_cast<char>(header_len & 0xff);
   header += static_cast<char>(header_len >> 8);
   header += make_string("{'descr': '|u1', 'fortran_order': False, 'shape': (",
                         payload_len, ",), }");
-  header.append(kDataOffset - 1 - header.size(), ' ');
+  DALI_ENFORCE(header.size() < data_offset, "The header does not fit before the payload.");
+  header.append(data_offset - 1 - header.size(), ' ');
   header += '\n';
   std::vector<uint8_t> file(header.begin(), header.end());
   for (size_t i = 0; i < payload_len; i++)
@@ -60,11 +63,12 @@ std::vector<uint8_t> MakeNpy(size_t payload_len) {
  * it is read with O_DIRECT later. The file can shrink in between; the reads must then fail rather
  * than leave a part of the (uninitialized) output buffer unfilled.
  *
- * The parameter is the payload length.
+ * The parameters are the offset of the payload in the file and its length.
  */
-class NumpyODirectReadTest : public ::testing::TestWithParam<size_t> {
+class NumpyODirectReadTest : public ::testing::TestWithParam<std::tuple<size_t, size_t>> {
  protected:
   void SetUp() override {
+    std::tie(data_offset_, payload_len_) = GetParam();
     path_ = (std::filesystem::temp_directory_path() / "dali-numpy-odirect-XXXXXX").string();
     mode_t old_mask = umask(S_IRWXG | S_IRWXO);  // restrict the temp file to the owner
     fd_ = mkstemp(path_.data());
@@ -83,8 +87,8 @@ class NumpyODirectReadTest : public ::testing::TestWithParam<size_t> {
     }
   }
 
-  void WriteNpy(size_t payload_len) {
-    auto data = MakeNpy(payload_len);
+  void WriteNpy() {
+    auto data = MakeNpy(data_offset_, payload_len_);
     ASSERT_EQ(ftruncate(fd_, 0), 0);
     ASSERT_EQ(pwrite(fd_, data.data(), data.size(), 0), static_cast<ssize_t>(data.size()));
   }
@@ -113,49 +117,50 @@ class NumpyODirectReadTest : public ::testing::TestWithParam<size_t> {
     tp.RunAll();
   }
 
-  void ExpectPayload(const NumpyFileWrapper &target, size_t payload_len) {
-    ASSERT_EQ(target.data.shape(), TensorShape<>{static_cast<int64_t>(payload_len)});
+  void ExpectPayload(const NumpyFileWrapper &target) {
+    ASSERT_EQ(target.data.shape(), TensorShape<>{static_cast<int64_t>(payload_len_)});
     auto *data = target.data.data<uint8_t>();
-    for (size_t i = 0; i < payload_len; i++)
+    for (size_t i = 0; i < payload_len_; i++)
       ASSERT_EQ(data[i], PayloadByte(i)) << "at " << i;
   }
 
+  size_t data_offset_ = 0, payload_len_ = 0;
   std::string path_;
   int fd_ = -1;
 };
 
 TEST_P(NumpyODirectReadTest, ReadsPayload) {
-  size_t payload_len = GetParam();
-  ASSERT_NO_FATAL_FAILURE(WriteNpy(payload_len));
+  ASSERT_NO_FATAL_FAILURE(WriteNpy());
   NumpyFileWrapper target;
   Load(target);
-  ASSERT_EQ(target.data_offset, static_cast<int64_t>(kDataOffset));
+  ASSERT_EQ(target.data_offset, static_cast<int64_t>(data_offset_));
   Read(target);
-  ExpectPayload(target, payload_len);
+  ExpectPayload(target);
 }
 
 TEST_P(NumpyODirectReadTest, AcceptsFileGrownAfterValidation) {
-  size_t payload_len = GetParam();
-  ASSERT_NO_FATAL_FAILURE(WriteNpy(payload_len));
+  ASSERT_NO_FATAL_FAILURE(WriteNpy());
   NumpyFileWrapper target;
   Load(target);
-  ASSERT_NO_FATAL_FAILURE(Resize(kDataOffset + payload_len + 3 * kChunkSize));
+  ASSERT_NO_FATAL_FAILURE(Resize(data_offset_ + payload_len_ + 3 * kChunkSize));
   Read(target);
-  ExpectPayload(target, payload_len);
+  ExpectPayload(target);
 }
 
 TEST_P(NumpyODirectReadTest, RejectsFileTruncatedAfterValidation) {
-  size_t payload_len = GetParam();
-  // Where to cut the payload: nothing left, a part of the first block, of the first chunk, or of
-  // the last block.
-  for (size_t cut : {size_t(0), size_t(1), kAlignment, kChunkSize, payload_len - 1}) {
-    if (cut >= payload_len)
+  size_t lead = data_offset_ % kAlignment;  // the part of the first block before the payload
+  // How much of the payload to leave: none, a part of the first block, enough to end the file
+  // with the first block or with the first chunk (the next read gets nothing), or all but the last
+  // byte.
+  for (size_t cut : {size_t(0), size_t(1), kAlignment - lead, kChunkSize - lead,
+                     payload_len_ - 1}) {
+    if (cut >= payload_len_)
       continue;
     SCOPED_TRACE(make_string("payload cut to ", cut, " bytes"));
-    ASSERT_NO_FATAL_FAILURE(WriteNpy(payload_len));
+    ASSERT_NO_FATAL_FAILURE(WriteNpy());
     NumpyFileWrapper target;
     Load(target);  // the file is complete here, so it passes the validation
-    ASSERT_NO_FATAL_FAILURE(Resize(kDataOffset + cut));
+    ASSERT_NO_FATAL_FAILURE(Resize(data_offset_ + cut));
     try {
       Read(target);
       FAIL() << "A short read was not detected";
@@ -165,12 +170,29 @@ TEST_P(NumpyODirectReadTest, RejectsFileTruncatedAfterValidation) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(PayloadEnd, NumpyODirectReadTest, ::testing::Values(
-    100,                          // within the first block
-    kAlignment,                   // at the end of the first block
-    2 * kChunkSize,               // at the end of a chunk: no partial last read
-    2 * kChunkSize + kAlignment,  // at the end of a block in the last chunk
-    2 * kChunkSize + 100));       // within a block in the last chunk
+/**
+ * The payload starts where np.save puts it (in the middle of a block, so the reads begin before
+ * the payload) or at an aligned offset. Its length places its end relative to the blocks and the
+ * chunks of the reads, which start at the block where the payload starts.
+ */
+std::vector<std::tuple<size_t, size_t>> PayloadLayouts() {
+  std::vector<std::tuple<size_t, size_t>> layouts;
+  for (size_t data_offset : {kNpSaveDataOffset, kAlignment}) {
+    size_t lead = data_offset % kAlignment;  // the part of the first block before the payload
+    // The payload ends:
+    for (size_t payload_len : {
+             size_t(100),                         // within the first block
+             kAlignment - lead,                   // at the end of the first block
+             2 * kChunkSize - lead,               // at the end of a chunk: no partial last read
+             2 * kChunkSize + kAlignment - lead,  // at the end of a block in the last chunk
+             2 * kChunkSize + 100})               // within a block in the last chunk
+      layouts.emplace_back(data_offset, payload_len);
+  }
+  return layouts;
+}
+
+INSTANTIATE_TEST_SUITE_P(PayloadLayout, NumpyODirectReadTest,
+                         ::testing::ValuesIn(PayloadLayouts()));
 
 }  // namespace
 }  // namespace dali
