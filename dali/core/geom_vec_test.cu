@@ -1,4 +1,4 @@
-// Copyright (c) 2019, NVIDIA CORPORATION. All rights reserved.
+// Copyright (c) 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 #include "dali/test/device_test.h"
+#include "dali/core/float16.h"
 #include "dali/core/geom/vec.h"
 
 namespace dali {
@@ -154,6 +155,53 @@ TEST(Vec, Length) {
   vec2 v = { 3, 4 };
   EXPECT_EQ(v.length_square(), 25);
   EXPECT_EQ(v.length(), 5.0f);
+}
+
+using f16vec2 = vec<2, float16>;
+
+// Checked in both host and device compilation.
+static_assert(std::is_same_v<decltype(vec2().length()), float>);
+static_assert(std::is_same_v<decltype(f16vec2().length()), float>);
+static_assert(std::is_same_v<decltype(vec2().length<double>()), double>);
+static_assert(std::is_same_v<decltype(dvec2().length()), double>);
+static_assert(std::is_same_v<decltype(ivec2().length()), double>);
+static_assert(std::is_same_v<decltype(i64vec2().length()), double>);
+static_assert(std::is_same_v<decltype(i16vec2().length_square()), int64_t>);
+static_assert(std::is_same_v<decltype(u16vec2().length_square()), uint64_t>);
+static_assert(std::is_same_v<decltype(ivec2().length_square()), int64_t>);
+static_assert(std::is_same_v<decltype(uvec2().length_square()), uint64_t>);
+
+TEST(Vec, LengthPrecision) {
+  // these would overflow, underflow or lose precision in single precision
+  EXPECT_EQ(dvec2(1e20, 0).length(), 1e20);
+  EXPECT_EQ(dvec2(1e-20, 0).length(), 1e-20);
+  EXPECT_EQ(dvec2(1 + 1e-12, 0).length(), 1 + 1e-12);
+  EXPECT_EQ(ivec2(3, 4).length(), 5.0);
+  EXPECT_EQ(i64vec2(16777217, 0).length(), 16777217.0);
+  EXPECT_EQ(vec2(1, 1).length<double>(), 1.4142135623730951);
+  EXPECT_EQ(f16vec2(3, 4).length(), 5.0f);
+  // these would overflow in 32-bit arithmetic
+  EXPECT_EQ(i16vec2(-32768, -32768).length_square(), 2147483648);
+  EXPECT_EQ(u16vec2(65535, 65535).length_square(), 8589672450u);
+  EXPECT_EQ(ivec2(30000, 40000).length(), 50000.0);
+  EXPECT_EQ(uvec2(60000, 80000).length(), 100000.0);
+}
+
+DEVICE_TEST(Dev_Vec, LengthPrecision, 1, 1) {
+  DEV_EXPECT_EQ(vec2(3, 4).length(), 5.0f);
+  // these would overflow, underflow or lose precision in single precision
+  DEV_EXPECT_EQ(dvec2(1e20, 0).length(), 1e20);
+  DEV_EXPECT_EQ(dvec2(1e-20, 0).length(), 1e-20);
+  DEV_EXPECT_EQ(dvec2(1 + 1e-12, 0).length(), 1 + 1e-12);
+  DEV_EXPECT_EQ(ivec2(3, 4).length(), 5.0);
+  DEV_EXPECT_EQ(i64vec2(16777217, 0).length(), 16777217.0);
+  DEV_EXPECT_EQ(vec2(1, 1).length<double>(), 1.4142135623730951);
+  DEV_EXPECT_EQ(f16vec2(3, 4).length(), 5.0f);
+  // these would overflow in 32-bit arithmetic
+  DEV_EXPECT_EQ(i16vec2(-32768, -32768).length_square(), 2147483648);
+  DEV_EXPECT_EQ(u16vec2(65535, 65535).length_square(), 8589672450u);
+  DEV_EXPECT_EQ(ivec2(30000, 40000).length(), 50000.0);
+  DEV_EXPECT_EQ(uvec2(60000, 80000).length(), 100000.0);
 }
 
 TEST(Vec, Normalized) {

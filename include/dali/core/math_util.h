@@ -50,6 +50,11 @@ inline DALI_HOST_DEV int ceil_int(float x) {
 }
 
 /// @brief Round to nearest integer and convert
+///
+/// This is a fast function and its handling of halfway cases differs between host and device:
+/// - on host, they are rounded away from zero (like `std::round`), e.g. 2.5 -> 3, -0.5 -> -1
+/// - on device, they are rounded to the nearest even integer, e.g. 2.5 -> 2, -0.5 -> 0
+/// Do not use it if the result for halfway cases must be the same on host and device.
 inline DALI_HOST_DEV int round_int(float x) {
 #ifdef __CUDA_ARCH__
   return __float2int_rn(x);
@@ -58,6 +63,12 @@ inline DALI_HOST_DEV int round_int(float x) {
 #endif
 }
 
+/// @brief Clamp `value` to the range [`lo`, `hi`]
+///
+/// This is a fast function and its result for a NaN `value` differs between host and device:
+/// - on host, NaN is returned
+/// - on device, `lo` is returned
+/// Do not use it if `value` can be NaN and the result must be the same on host and device.
 template <typename T>
 DALI_HOST_DEV constexpr T clamp(const T &value, const T &lo, const T &hi) {
   // Going through intermediate value saves us a jump

@@ -1,4 +1,4 @@
-// Copyright (c) 2019-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -23,10 +23,11 @@
 #include <ostream>
 #include <cstdint>
 #include <algorithm>
-#include "dali/core/host_dev.h"
-#include "dali/core/util.h"
-#include "dali/core/math_util.h"
 #include "dali/core/force_inline.h"
+#include "dali/core/float16.h"
+#include "dali/core/host_dev.h"
+#include "dali/core/math_util.h"
+#include "dali/core/util.h"
 
 namespace dali {
 
@@ -141,6 +142,31 @@ using promote_vec_t = typename promote_vec<T, U>::type;
 template <typename T, typename U>
 using promote_vec_scalar_t = typename promote_vec_scalar<T, U>::type;
 
+namespace detail {
+
+template <typename T>
+DALI_HOST_DEV DALI_FORCEINLINE constexpr auto square(T x) {
+  return x * x;
+}
+
+DALI_HOST_DEV DALI_FORCEINLINE constexpr int64_t square(int16_t x) {
+  return static_cast<int32_t>(x) * x;
+}
+
+DALI_HOST_DEV DALI_FORCEINLINE constexpr uint64_t square(uint16_t x) {
+  return static_cast<uint32_t>(x) * x;
+}
+
+DALI_HOST_DEV DALI_FORCEINLINE constexpr int64_t square(int32_t x) {
+  return static_cast<int64_t>(x) * x;
+}
+
+DALI_HOST_DEV DALI_FORCEINLINE constexpr uint64_t square(uint32_t x) {
+  return static_cast<uint64_t>(x) * x;
+}
+
+}  // namespace detail
+
 template <int N, typename T>
 struct vec_base {
   constexpr vec_base() = default;
@@ -220,6 +246,7 @@ template <int N, typename T>
 struct vec : vec_base<N, T> {
   static_assert(std::is_standard_layout<T>::value,
                 "Cannot create a vector ofa non-standard layout type");
+  static_assert(!std::is_same_v<T, long double>, "Vectors of long double are not supported.");
   using element_t = T;
   constexpr vec() = default;
   /// @brief Distributes the scalar value to all components
@@ -270,20 +297,35 @@ struct vec : vec_base<N, T> {
 
   /// @brief Calculates the sum of squares of components.
   DALI_HOST_DEV DALI_FORCEINLINE constexpr auto length_square() const {
-    decltype(v[0]*v[0] + v[0]*v[0]) ret = v[0]*v[0];
+    auto ret = detail::square(v[0]);
     for (int i = 1; i < N; i++)
-      ret += v[i]*v[i];
+      ret += detail::square(v[i]);
     return ret;
   }
 
   /// @brief Calculates Euclidean length of the vector.
-  DALI_HOST_DEV inline auto length() const {
+  ///
+  /// The default result type is the same as that of `std::sqrt(length_square())`
+  template <typename R = decltype(std::sqrt(detail::square(T())))>
+  DALI_HOST_DEV inline R length() const {
+    static_assert(is_fp_or_half<R>::value, "The return type of `length` must be floating point.");
+    static_assert(!std::is_same_v<T, long double>, "`long double` is not supported.");
+    auto lsq = length_square();
 #ifdef __CUDA_ARCH__
-    return sqrtf(length_square());
+    // std::sqrt is not usable in device code for all argument types (e.g. integers) - convert
+    // the argument explicitly and use the C functions instead.
+    if constexpr (std::is_same_v<R, double>)
+      return sqrt(static_cast<double>(lsq));
+    else
+      return sqrtf(static_cast<float>(lsq));
 #else
-    return std::sqrt(length_square());
+    if constexpr (std::is_same_v<R, double>)
+      return std::sqrt(static_cast<double>(lsq));
+    else
+      return std::sqrt(static_cast<float>(lsq));
 #endif
   }
+
   DALI_HOST_DEV inline vec normalized() const {
     auto lsq = length_square();
     return *this * rsqrt(lsq);
