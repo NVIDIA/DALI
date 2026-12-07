@@ -265,7 +265,23 @@ static void ValidateSourceArgs(const OpSpec &spec) {
   }
 }
 
-static boundary::BoundaryType GetReaderBoundaryType(const OpSpec &spec) {
+namespace {
+
+FileListFormat ParseFileListFormat(const std::string &s) {
+  if (s == "frames") return FileListFormat::kFrames;
+  if (s == "timestamps") return FileListFormat::kTimestamps;
+  DALI_FAIL(make_string("Invalid file_list_format: ", s));
+}
+
+FileListRounding ParseFileListRounding(const std::string &s) {
+  if (s == "start_down_end_up") return FileListRounding::kStartDownEndUp;
+  if (s == "start_up_end_down") return FileListRounding::kStartUpEndDown;
+  if (s == "all_up") return FileListRounding::kAllUp;
+  if (s == "all_down") return FileListRounding::kAllDown;
+  DALI_FAIL(make_string("Invalid file_list_rounding: ", s));
+}
+
+boundary::BoundaryType GetReaderBoundaryType(const OpSpec &spec) {
   if (spec.HasArgument("pad_sequences")) {
     DALI_ENFORCE(!spec.HasArgument("pad_mode"),
                  "The deprecated argument `pad_sequences` cannot be used together with `pad_mode`. "
@@ -277,7 +293,7 @@ static boundary::BoundaryType GetReaderBoundaryType(const OpSpec &spec) {
 }
 
 // Validated also without a file_list, so a typo in an option is an error.
-static FileListOptions GetFileListOptions(const OpSpec &spec) {
+FileListOptions GetFileListOptions(const OpSpec &spec) {
   FileListOptions opts;
 
   if (spec.HasArgument("file_list_frame_num")) {
@@ -287,14 +303,7 @@ static FileListOptions GetFileListOptions(const OpSpec &spec) {
     opts.format = spec.GetArgument<bool>("file_list_frame_num") ? FileListFormat::kFrames
                                                                 : FileListFormat::kTimestamps;
   } else {
-    auto format_str = spec.GetArgument<std::string>("file_list_format");
-    if (format_str == "frames") {
-      opts.format = FileListFormat::kFrames;
-    } else if (format_str == "timestamps") {
-      opts.format = FileListFormat::kTimestamps;
-    } else {
-      DALI_FAIL(make_string("Invalid file_list_format: ", format_str));
-    }
+    opts.format = ParseFileListFormat(spec.GetArgument<std::string>("file_list_format"));
   }
 
   if (spec.HasArgument("file_list_include_preceding_frame")) {
@@ -305,23 +314,14 @@ static FileListOptions GetFileListOptions(const OpSpec &spec) {
                         ? FileListRounding::kStartDownEndUp
                         : FileListRounding::kStartUpEndDown;
   } else {
-    auto rounding_str = spec.GetArgument<std::string>("file_list_rounding");
-    if (rounding_str == "start_down_end_up") {
-      opts.rounding = FileListRounding::kStartDownEndUp;
-    } else if (rounding_str == "start_up_end_down") {
-      opts.rounding = FileListRounding::kStartUpEndDown;
-    } else if (rounding_str == "all_up") {
-      opts.rounding = FileListRounding::kAllUp;
-    } else if (rounding_str == "all_down") {
-      opts.rounding = FileListRounding::kAllDown;
-    } else {
-      DALI_FAIL(make_string("Invalid file_list_rounding: ", rounding_str));
-    }
+    opts.rounding = ParseFileListRounding(spec.GetArgument<std::string>("file_list_rounding"));
   }
 
   opts.include_end = spec.GetArgument<bool>("file_list_include_end");
   return opts;
 }
+
+}  // namespace
 
 template <typename Backend, typename FramesDecoderImpl, typename Sample = VideoSample<Backend>>
 class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
