@@ -36,10 +36,11 @@ __global__ static void ConvertVideoColorSpaceKernel(
 
     kernels::Surface2D<const uint8_t> Y_surf, UV_surf;
     kernels::Surface2D<Out> output;
-    const uint8_t *chroma = yuv + height * yuv_pitch;
+    // NVDEC pads the luma plane to an even number of rows
+    const uint8_t *chroma = yuv + align_up(height, 2) * yuv_pitch;
 
     Y_surf  = { yuv,    width,     height,     1, 1, yuv_pitch, 1 };
-    UV_surf = { chroma, width / 2, height / 2, 2, 2, yuv_pitch, 1 };
+    UV_surf = { chroma, div_ceil(width, 2), div_ceil(height, 2), 2, 2, yuv_pitch, 1 };
 
     output = { out, width, height, 3, 3, out_pitch, 1 };
 
@@ -64,6 +65,8 @@ __global__ static void ConvertVideoColorSpaceKernel(
         float cy = halfy + i * 0.5f + 0.25f;
         #pragma unroll
         for (int j = 0; j < 2; j++) {
+            if (x + j >= width || y + i >= height)
+              continue;
             float cx = halfx + j * 0.5f + 0.25f;
             vec3 yuv_val;
             yuv_val[0] = Y.at(ivec2{x + j, y + i}, 0, kernels::BorderClamp());

@@ -658,6 +658,18 @@ bool IsSamePacket(const AVPacket *a, const AVPacket *b) {
 }  // namespace
 
 void FramesDecoderGpu::InitGpuDecoder(CUVIDEOFORMAT *video_format) {
+  // NVDEC's VP8 parser rounds odd sizes down to even, but the output and the color conversion
+  // use the container's size, so take it back.
+  if (video_format->codec == cudaVideoCodec_VP8) {
+    auto &area = video_format->display_area;
+    if (area.left == 0 && area.top == 0 && area.right == align_down(Width(), 2) &&
+        area.bottom == align_down(Height(), 2) &&
+        Width() <= static_cast<int>(video_format->coded_width) &&
+        Height() <= static_cast<int>(video_format->coded_height)) {
+      area.right = Width();
+      area.bottom = Height();
+    }
+  }
   // The parser calls this again when the format of the stream changes, so this is checked for
   // every format, also when the decoder already exists.
   int area_width = video_format->display_area.right - video_format->display_area.left;
