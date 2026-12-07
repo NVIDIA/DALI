@@ -268,7 +268,7 @@ static void ValidateSourceArgs(const OpSpec &spec) {
 static boundary::BoundaryType GetReaderBoundaryType(const OpSpec &spec) {
   if (spec.HasArgument("pad_sequences")) {
     DALI_ENFORCE(!spec.HasArgument("pad_mode"),
-                 "The legacy argument `pad_sequences` cannot be used together with `pad_mode`. "
+                 "The deprecated argument `pad_sequences` cannot be used together with `pad_mode`. "
                  "Use `pad_mode` only.");
     return spec.GetArgument<bool>("pad_sequences") ? boundary::BoundaryType::CONSTANT
                                                     : boundary::BoundaryType::ISOLATED;
@@ -282,7 +282,7 @@ static FileListOptions GetFileListOptions(const OpSpec &spec) {
 
   if (spec.HasArgument("file_list_frame_num")) {
     DALI_ENFORCE(!spec.HasArgument("file_list_format"),
-                 "The legacy argument `file_list_frame_num` cannot be used together with "
+                 "The deprecated argument `file_list_frame_num` cannot be used together with "
                  "`file_list_format`. Use `file_list_format` only.");
     opts.format = spec.GetArgument<bool>("file_list_frame_num") ? FileListFormat::kFrames
                                                                 : FileListFormat::kTimestamps;
@@ -299,8 +299,8 @@ static FileListOptions GetFileListOptions(const OpSpec &spec) {
 
   if (spec.HasArgument("file_list_include_preceding_frame")) {
     DALI_ENFORCE(!spec.HasArgument("file_list_rounding"),
-                 "The legacy argument `file_list_include_preceding_frame` cannot be used together "
-                 "with `file_list_rounding`. Use `file_list_rounding` only.");
+                 "The deprecated argument `file_list_include_preceding_frame` cannot be used "
+                 "together with `file_list_rounding`. Use `file_list_rounding` only.");
     opts.rounding = spec.GetArgument<bool>("file_list_include_preceding_frame")
                         ? FileListRounding::kStartDownEndUp
                         : FileListRounding::kStartUpEndDown;
