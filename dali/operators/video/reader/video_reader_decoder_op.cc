@@ -1678,30 +1678,17 @@ The outputs of the operator are: video, [labels], [frame_num], [timestamps].
     using ``pad_mode='constant'``) have index ``-1``.
 * ``timestamps``: Time in seconds of each frame in the sequence. Only available when ``enable_timestamps=True``.
 
-The ``video`` output is ``uint8``.
+The ``video`` output is ``uint8``, with values in ``[0, 255]``.
+``fn.cast(video, dtype=types.FLOAT)`` gives the same values as ``float``, and ``video / 255``
+gives values in ``[0, 1]``.
 
-Differences from ``fn.readers.video`` (whose other arguments are accepted as deprecated aliases,
-see below):
+Videos tagged as BT.709 are converted to RGB with the BT.709 matrix, and other videos with BT.601.
+The number of frames of a video is the number of frames in its stream. With ``device='gpu'``, the
+frames have the size of the picture in the stream, which is smaller than the size declared by the
+container when the stream crops the picture.
 
-* There is no ``dtype`` or ``normalized`` argument.
-  ``video / 255`` gives values in ``[0, 1]``, and ``fn.cast(video, dtype=types.FLOAT)`` values in
-  ``[0, 255]``. With ``device='gpu'``, they match the legacy ``FLOAT`` output up to 8-bit
-  rounding (at most 0.5/255 for normalized output), except that the legacy output was not clamped
-  to that range. The CPU backend converts the colors with FFmpeg, so its output can differ from
-  the legacy one by a few levels.
-* The default of `file_list_rounding` is not the legacy default (see `file_list_rounding`).
-* Videos tagged as BT.709 are converted to RGB with the BT.709 matrix; the legacy reader used
-  BT.601 for all videos.
-* The number of frames of a video is the number of frames in its stream. The legacy reader
-  computed it from the duration and the frame rate, so the epoch size can differ for files whose
-  duration does not match their frames.
-* Explicitly passed empty ``filenames``, ``file_root`` or ``file_list``, and ``labels=[]``, are
-  errors. Omit the argument instead, or pass ``labels=list(range(len(filenames)))``.
-* With ``device='gpu'``, the frames have the size of the picture in the stream. The legacy reader
-  used the size declared by the container, which differs when the stream crops the picture.
-* With ``device='gpu'``, this operator decodes with several decoders by default, and decodes
-  batches ahead (see `num_decoders`), so it uses more GPU memory than the legacy reader, which used
-  a single decoder. Pass ``num_decoders=1`` to use less.
+Empty ``filenames``, ``file_root`` or ``file_list``, and ``labels=[]``, are errors: omit the
+argument instead, or pass ``labels=list(range(len(filenames)))``.
 )code")
     .NumInput(0)
     .OutputFn([](const OpSpec &spec) {
@@ -1754,11 +1741,7 @@ Default: ``timestamps``.)code",
 * ``start_down_end_up`` (default): Round start down and end up
 * ``start_up_end_down``: Round start up and end down
 * ``all_up``: Round both up
-* ``all_down``: Round both down
-
-The legacy reader defaults to ``start_up_end_down`` (``file_list_include_preceding_frame=False``)
-and truncates fractional ``frames`` values (``all_down``). Pass
-``file_list_rounding='start_up_end_down'`` to select the frames of the legacy default.)code",
+* ``all_down``: Round both down)code",
         "start_down_end_up")
     .AddOptionalArg("file_list_include_end",
         R"code(If true, include the end frame in the range. Default: true)code",
@@ -1846,10 +1829,7 @@ numbers.)code", nullptr)
     .DeprecateArg("file_list_include_preceding_frame", "2.6", false,
         R"code(Use `file_list_rounding` instead: ``file_list_include_preceding_frame=True`` is
 ``file_list_rounding='start_down_end_up'``, and ``False`` is ``'start_up_end_down'``. Leaving both
-out is not ``False`` (see `file_list_rounding`).
-The legacy reader computes the frame numbers in single precision,
-so for a time that is exactly the time of a frame, the frame that this operator selects can differ
-from the legacy one by one.)code")
+out gives the default of `file_list_rounding`, ``'start_down_end_up'``.)code")
     .AddOptionalArg("skip_vfr_check", R"code(Skips the check for variable frame rate videos.)code",
                     false)
     .DeprecateArg("skip_vfr_check", "2.6", true,
