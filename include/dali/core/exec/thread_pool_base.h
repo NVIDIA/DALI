@@ -15,6 +15,7 @@
 #ifndef DALI_CORE_EXEC_THREAD_POOL_BASE_H_
 #define DALI_CORE_EXEC_THREAD_POOL_BASE_H_
 
+#include <sys/types.h>
 #include <any>
 #include <atomic>
 #include <cassert>
@@ -339,7 +340,7 @@ class DLL_PUBLIC ThreadPoolBase : public ThisThreadIdx {
   bool shutdown_pending_ = false;
   std::queue<TaskFunc> tasks_;
   std::vector<std::thread> threads_;
-  int pid_ = 0;  // process that started the threads
+  pid_t pid_ = 0;  // process that started the threads
 };
 
 

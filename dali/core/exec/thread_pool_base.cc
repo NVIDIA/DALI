@@ -211,7 +211,7 @@ void ThreadPoolBase::Shutdown(bool join) {
   if ((shutdown_pending_ && !join) || threads_.empty())
     return;
   if (pid_ != getpid()) {
-    // The threads exist only in the parent process: forget them without touching them
+    // The threads exist only in the parent process: even detach() is UB, so leak them
     new std::vector<std::thread>(std::move(threads_));
     return;
   }
