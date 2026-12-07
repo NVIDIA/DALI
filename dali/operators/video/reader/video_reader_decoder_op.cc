@@ -1906,21 +1906,13 @@ This is the ``experimental.readers.video`` reader with a built-in resize: its ou
 that of ``experimental.readers.video`` followed by ``resize`` with the same resize arguments (on the
 same backend), but the decoded sequences are resized straight into the output, without being
 copied there first. The resize arguments are those of ``resize``, and apply to every frame of a
-sequence. It replaces the legacy ``readers.video_resize``.
+sequence.
 
 See ``experimental.readers.video`` for the supported containers and codecs, the reading arguments
 and the outputs: video, [labels], [frame_num], [timestamps]. The ``video`` output has the shape
 ``(F, H, W, C)``, with ``H`` and ``W`` being the resized frame size. Its type is ``uint8``, unless
-`dtype` is set to ``float``.
-
-When moving from ``readers.video_resize``, the resize arguments stay the same, and the reading
-arguments are those of ``experimental.readers.video``. Unlike in ``readers.video_resize``, `dtype`
-sets the type of the resized output, whose values are never normalized. The legacy
-``dtype=types.FLOAT`` gives the same range of values here, [0, 255], but the values match only up
-to the rounding of the decoded frames to 8 bits: they are rounded and clamped to [0, 255] before
-the resize, which the legacy reader did not do.
-``normalized=True`` together with ``dtype=types.FLOAT`` is replaced by multiplying the output by
-``1 / 255``; with a ``uint8`` output, ``normalized`` had no effect.
+`dtype` is set to ``float``. The values are not normalized: the decoded frames are in
+``[0, 255]`` (multiply the output by ``1 / 255`` for ``[0, 1]``).
 )code")
     .NumInput(0)
     .OutputFn(VideoReaderNumOutputs)
