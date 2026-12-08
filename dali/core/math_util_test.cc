@@ -1,4 +1,4 @@
-// Copyright (c) 2019, NVIDIA CORPORATION. All rights reserved.
+// Copyright (c) 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -13,9 +13,18 @@
 // limitations under the License.
 
 #include <gtest/gtest.h>
+#include <limits>
 #include "dali/core/math_util.h"
 
 namespace dali {
+
+TEST(MathUtilTest, MulOverflow) {
+  constexpr int64_t max = std::numeric_limits<int64_t>::max();
+  int64_t result;
+  EXPECT_FALSE(mul_overflow(result, max, 1));
+  EXPECT_EQ(result, max);
+  EXPECT_TRUE(mul_overflow(result, max, 2));
+}
 
 TEST(MathUtil, rsqrt) {
   constexpr float rel_err = 5e-6f;

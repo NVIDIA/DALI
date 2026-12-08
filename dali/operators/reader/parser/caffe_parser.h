@@ -15,9 +15,11 @@
 #ifndef DALI_OPERATORS_READER_PARSER_CAFFE_PARSER_H_
 #define DALI_OPERATORS_READER_PARSER_CAFFE_PARSER_H_
 
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 
+#include "dali/core/math_util.h"
 #include "dali/core/tensor_shape_print.h"
 #include "dali/pipeline/operator/op_spec.h"
 #include "dali/operators/reader/parser/parser.h"
@@ -27,7 +29,7 @@ namespace dali {
 
 namespace detail {
 
-inline void ValidateCaffeRawImageSize(int height, int width, int channels, size_t data_size) {
+inline void ValidateCaffeRawImageSize(int height, int width, int channels, uint64_t data_size) {
   const TensorShape<3> shape{height, width, channels};
   if (height < 0 || width < 0 || channels < 0) {
     throw std::runtime_error(make_string("Caffe raw image dimensions must be non-negative, got [",
@@ -35,7 +37,7 @@ inline void ValidateCaffeRawImageSize(int height, int width, int channels, size_
   }
   // The product of two 32-bit dimensions fits in Index.
   Index image_size = 0;
-  if (__builtin_mul_overflow(static_cast<Index>(height) * width, channels, &image_size)) {
+  if (mul_overflow(image_size, static_cast<Index>(height) * width, channels)) {
     throw std::runtime_error(make_string("Caffe raw image dimensions [", shape, "] require more ",
                                          "than ", std::numeric_limits<Index>::max(), " bytes, ",
                                          "and the payload contains ", data_size, " bytes."));

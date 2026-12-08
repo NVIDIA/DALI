@@ -31,6 +31,17 @@
 
 namespace dali {
 
+/// @brief Multiply two integers and return true if the product does not fit in Result.
+template <typename Result, typename A, typename B>
+constexpr bool mul_overflow(Result &out, A a, B b) {
+#ifdef __GNUC__
+  return __builtin_mul_overflow(a, b, &out);
+#else
+  static_assert(sizeof(Result) == 0, "mul_overflow is unsupported by this compiler");
+  return false;
+#endif
+}
+
 /// @brief Round down and convert to integer
 inline DALI_HOST_DEV int floor_int(float x) {
 #ifdef __CUDA_ARCH__
