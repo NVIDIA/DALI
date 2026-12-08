@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include "dali/core/math_util.h"
 #include "dali/pipeline/data/types.h"
 #include "dali/pipeline/data/views.h"
 #include "dali/util/odirect_file.h"
@@ -303,7 +304,7 @@ size_t HeaderData::size() const {
   for (auto dim : shape) {
     auto extent = static_cast<size_t>(dim);
     size_t product;
-    const bool overflow = __builtin_mul_overflow(result, extent, &product);
+    const bool overflow = mul_overflow(product, result, extent);
     DALI_ENFORCE(!overflow,
                  make_string("Numpy array shape is too large: requested ", result, " * ",
                              extent, " elements exceeds the maximum ",
@@ -319,7 +320,7 @@ size_t HeaderData::nbytes() const {
   auto elements = size();
   auto item_size = type_info->size();
   size_t bytes;
-  const bool overflow = __builtin_mul_overflow(elements, item_size, &bytes);
+  const bool overflow = mul_overflow(bytes, elements, item_size);
   DALI_ENFORCE(!overflow,
                make_string("Numpy array is too large: requested ", elements, " * ", item_size,
                            " bytes exceeds the maximum ", std::numeric_limits<size_t>::max(),
