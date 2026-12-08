@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 #include <memory>
 
+#include "dali/operators.h"
 #include "dali/pipeline/init.h"
 #include "dali/pipeline/operator/op_spec.h"
 #include "dali/test/dali_cuda_finalize_test.h"
@@ -37,6 +38,9 @@ void __dali_operator_test_force_tls_align_fun(void) {}
 
 int main(int argc, char **argv) {
   __dali_operator_test_force_tls_align_fun();
+  // Operator schemas register at load time; with a reduced OPERATOR_TEST_SRCS_PATTERN no test may
+  // reference libdali_operators.so, and the linker would drop it.
+  daliInitOperators();
   dali::DALIInit(dali::OpSpec("CPUAllocator"),
                  dali::OpSpec("PinnedCPUAllocator"),
                  dali::OpSpec("GPUAllocator"));
