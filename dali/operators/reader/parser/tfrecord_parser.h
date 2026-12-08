@@ -123,15 +123,21 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
               encoded_feature.int64_list().value().data(),
               encoded_feature.int64_list().value().size()*sizeof(int64_t));
           break;
-        case FeatureType::string:
+        case FeatureType::string: {
           if (!f.HasShape() || volume(f.Shape()) > 1) {
             DALI_FAIL("Tensors of strings are not supported.");
           }
-          output.Resize({static_cast<Index>(encoded_feature.bytes_list().value(0).size())});
-          std::memcpy(output.mutable_data<uint8_t>(),
-              encoded_feature.bytes_list().value(0).c_str(),
-              encoded_feature.bytes_list().value(0).size()*sizeof(uint8_t));
+          const auto &bytes_list = encoded_feature.bytes_list();
+          DALI_ENFORCE(bytes_list.value_size() > 0,
+                       make_string("TFRecord string feature \"", name, "\" in ",
+                                   tensor.GetSourceInfo(), " must contain a bytes value."));
+          const auto &value = bytes_list.value(0);
+          output.Resize({static_cast<Index>(value.size())});
+          if (!value.empty()) {
+            std::memcpy(output.mutable_data<uint8_t>(), value.data(), value.size());
+          }
           break;
+        }
         case FeatureType::float32:
           number_of_elms = encoded_feature.float_list().value().size();
           if (!f.HasShape()) {
