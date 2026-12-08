@@ -32,22 +32,6 @@
 
 namespace dali {
 
-namespace detail {
-
-inline void ValidateTFRecordStringFeature(bool has_bytes_list, int value_count,
-                                         const std::string &name, const std::string &source) {
-  if (!has_bytes_list) {
-    throw std::runtime_error(make_string("TFRecord string feature \"", name, "\" in ", source,
-                                         " must be stored as a bytes list."));
-  }
-  if (value_count == 0) {
-    throw std::runtime_error(make_string("TFRecord string feature \"", name, "\" in ", source,
-                                         " must contain a bytes value."));
-  }
-}
-
-}  // namespace detail
-
 class TFRecordParser : public Parser<Tensor<CPUBackend>> {
  public:
   using FeatureType = TFUtil::FeatureType;
@@ -98,12 +82,17 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
       make_string("Error while parsing TFRecord file: ", tensor.GetSourceInfo(),
                   " (raw data length: ", length, " bytes)."));
 
+    ParseFeatures(example.features(), tensor.GetSourceInfo(), ws);
+  }
+
+  void ParseFeatures(const tensorflow::Features &features, const std::string &source,
+                     SampleWorkspace *ws) {
+    const auto &feature_map = features.feature();
     for (size_t i = 0; i < features_.size(); ++i) {
       auto& output = ws->Output<CPUBackend>(i);
       Feature& f = features_[i];
       std::string& name = feature_names_[i];
-      auto& feature = example.features().feature();
-      auto it = feature.find(name);
+      auto it = feature_map.find(name);
       // set type
       switch (f.GetType()) {
         case FeatureType::int64:
@@ -116,9 +105,9 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
             output.set_type(DALI_FLOAT);
           break;
       }
-      if (it == feature.end()) {
+      if (it == feature_map.end()) {
         output.Resize({});
-        output.SetSourceInfo(tensor.GetSourceInfo());
+        output.SetSourceInfo(source);
         continue;
       }
       auto& encoded_feature = it->second;
@@ -143,10 +132,15 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
           if (!f.HasShape() || volume(f.Shape()) > 1) {
             DALI_FAIL("Tensors of strings are not supported.");
           }
+          if (!encoded_feature.has_bytes_list()) {
+            throw std::runtime_error(make_string("TFRecord string feature \"", name, "\" in ",
+                                                 source, " must be stored as a bytes list."));
+          }
           const auto &bytes_list = encoded_feature.bytes_list();
-          detail::ValidateTFRecordStringFeature(encoded_feature.has_bytes_list(),
-                                               bytes_list.value_size(), name,
-                                               tensor.GetSourceInfo());
+          if (bytes_list.value_size() == 0) {
+            throw std::runtime_error(make_string("TFRecord string feature \"", name, "\" in ",
+                                                 source, " must contain a bytes value."));
+          }
           const auto &value = bytes_list.value(0);
           output.Resize({static_cast<Index>(value.size())});
           if (!value.empty()) {
@@ -167,7 +161,7 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
               number_of_elms * sizeof(float));
           break;
       }
-      output.SetSourceInfo(tensor.GetSourceInfo());
+      output.SetSourceInfo(source);
     }
   }
 
