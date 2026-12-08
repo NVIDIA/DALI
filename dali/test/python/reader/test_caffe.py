@@ -227,7 +227,7 @@ def test_caffe_reader_validates_raw_image_size(height, image):
             expected = np.frombuffer(image, dtype=np.uint8).reshape(height, 2, 1)
             assert_array_equal(data[0].as_array(copy=True), expected)
         else:
-            with assert_raises(RuntimeError, glob="*does not match its dimensions*"):
+            with assert_raises(RuntimeError, glob="*require 4 bytes, got 3 bytes.*"):
                 pipe.run()
 
 

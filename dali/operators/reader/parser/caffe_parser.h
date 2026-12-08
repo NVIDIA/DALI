@@ -15,10 +15,38 @@
 #ifndef DALI_OPERATORS_READER_PARSER_CAFFE_PARSER_H_
 #define DALI_OPERATORS_READER_PARSER_CAFFE_PARSER_H_
 
+#include <limits>
+#include <stdexcept>
+
+#include "dali/core/tensor_shape_print.h"
+#include "dali/pipeline/operator/op_spec.h"
 #include "dali/operators/reader/parser/parser.h"
 #include "dali/operators/reader/parser/caffe.pb.h"
 
 namespace dali {
+
+namespace detail {
+
+inline void ValidateCaffeRawImageSize(int height, int width, int channels, size_t data_size) {
+  const TensorShape<3> shape{height, width, channels};
+  if (height < 0 || width < 0 || channels < 0) {
+    throw std::runtime_error(make_string("Caffe raw image dimensions must be non-negative, got [",
+                                         shape, "] (height, width, channels)."));
+  }
+  // The product of two 32-bit dimensions fits in Index.
+  Index image_size = 0;
+  if (__builtin_mul_overflow(static_cast<Index>(height) * width, channels, &image_size)) {
+    throw std::runtime_error(make_string("Caffe raw image dimensions [", shape, "] require more ",
+                                         "than ", std::numeric_limits<Index>::max(), " bytes, ",
+                                         "and the payload contains ", data_size, " bytes."));
+  }
+  if (static_cast<uint64_t>(image_size) != data_size) {
+    throw std::runtime_error(make_string("Caffe raw image dimensions [", shape, "] require ",
+                                         image_size, " bytes, got ", data_size, " bytes."));
+  }
+}
+
+}  // namespace detail
 
 class CaffeParser : public Parser<Tensor<CPUBackend>> {
  public:
@@ -42,17 +70,10 @@ class CaffeParser : public Parser<Tensor<CPUBackend>> {
       if (encoded_data) {
         image.Resize({static_cast<Index>(data_size)}, DALI_UINT8);
       } else {
-        const Index height = datum.height();
-        const Index width = datum.width();
-        const Index channels = datum.channels();
-        DALI_ENFORCE(height >= 0 && width >= 0 && channels >= 0,
-                     "Raw image dimensions in a Caffe LMDB entry must be non-negative.");
-        // The product of two 32-bit dimensions fits in Index.
-        Index image_size = 0;
-        DALI_ENFORCE(!__builtin_mul_overflow(height * width, channels, &image_size) &&
-                         static_cast<uint64_t>(image_size) == data_size,
-                     "The content size of the raw image in a Caffe LMDB entry does not "
-                     "match its dimensions.");
+        const auto height = datum.height();
+        const auto width = datum.width();
+        const auto channels = datum.channels();
+        detail::ValidateCaffeRawImageSize(height, width, channels, data_size);
         image.Resize({height, width, channels}, DALI_UINT8);
       }
       if (data_size > 0) {
