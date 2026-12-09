@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2017-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -115,8 +115,10 @@ size_t ODirectFileStream::Read(void *buffer, size_t n_bytes) {
 }
 
 size_t ODirectFileStream::Size() const {
-  struct stat sb;
-  if (stat(path_.c_str(), &sb) == -1) {
+  // Query the open descriptor, not the path: the path may name another file by now, and the size
+  // must describe the file that ReadAt/Read will actually read.
+  struct stat sb = {};
+  if (fstat(fd_, &sb) == -1) {
     DALI_FAIL("Unable to stat file " + path_ + ": " + std::strerror(errno));
   }
   return sb.st_size;
