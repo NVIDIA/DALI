@@ -54,7 +54,7 @@ then
   fi
 else
   echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
-  echo "Forcing $CUDA_VER. Make sure that Dockerfile.cuda$CUDA_VER.deps is provided"
+  echo "Forcing $CUDA_VER. Make sure that docker/Dockerfile.cuda${CUDA_VER}.${ARCH}.deps is provided"
   echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
 fi
 

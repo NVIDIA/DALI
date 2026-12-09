@@ -45,9 +45,8 @@ set the following environment variables:
   | The default is ``13.5``. Thanks to CUDA extended compatibility mode, CUDA 12.x wheels are named as
     CUDA 12.0 because it can work with the CUDA 12.0 R525.x driver
     family. Same applies to CUDA 13.x. Please update to the latest recommended driver version in that family.
-  | If the value of the CUDA_VERSION is prefixed with `.` then any value ``.XX.Y`` can be passed,
-    the supported version check is suppressed, and the user needs to make sure that
-    Dockerfile.cudaXXY.deps is present in the `docker/` directory.
+  | Prefix ``CUDA_VERSION`` with a dot (``.XX.Y``) to bypass the version check. Provide
+    ``docker/Dockerfile.cudaXXY.<arch>.deps``, with ``<arch>`` set by ``ARCH`` (default: ``x86_64``).
 * | NVIDIA_BUILD_ID - Custom ID of the build.
   | The default is ``12345``.
 * | CREATE_WHL - Create a standalone wheel.
@@ -116,7 +115,8 @@ Prerequisites
 
 DALI has several open-source dependencies. We keep them in two locations. First of all, the `main DALI repository <https://github.com/NVIDIA/DALI>`_ contains a ``third_party`` directory, which lists the source code based dependencies. Secondly, we maintain a `separate DALI_deps repository <https://github.com/NVIDIA/DALI_deps>`_, with the links to remaining dependencies. Please refer to the `DALI_deps README file <https://github.com/NVIDIA/DALI_deps/blob/main/README.rst>`_ for instructions, how to install the dependencies from that repository.
 
-The SHA of the currently used version of DALI_deps can be found in DALI_PROJECT_ROOT/DALI_EXTRA_VERSION.
+Check out DALI_deps at the commit recorded in ``DALI_DEPS_VERSION`` at the root of your
+DALI checkout before building the dependencies.
 
 `**nvJPEG library** <https://developer.nvidia.com/nvjpeg>`_, `**GPU Direct Storage** <https://developer.nvidia.com/gpudirect-storage>`_,
 `**libjpeg-turbo** <_jpegturbo link: https://github.com/NVIDIA/DALI_deps>`_ and  `**libtiff** <https://github.com/NVIDIA/DALI_deps>`_
@@ -276,31 +276,40 @@ Verify the Build (Optional)
 Obtain Test Data
 ++++++++++++++++
 
-You can verify the build by running GTest and Nose tests. To do so, you'll need `DALI_extra repository<https://github.com/NVIDIA/DALI_extra#nvidia-dali>`__,
-which contains test data. To download it follow `DALI_extra README <https://github.com/NVIDIA/DALI_extra#nvidia-dali>`_.
-Keep in mind, that you need git-lfs to properly clone DALI_extra repo. To install git-lfs,
-follow `this tutorial <https://github.com/git-lfs/git-lfs/wiki/Tutorial>`__.
-
-
-Set Test Data Path
-++++++++++++++++++
-
-DALI uses ``DALI_EXTRA_PATH`` environment variable to localize the test data. You can set it by invoking:
+Install `Git LFS <https://git-lfs.com/>`__ before cloning the
+`DALI_extra repository <https://github.com/NVIDIA/DALI_extra>`__. From the root of your DALI
+checkout, check out the matching data revision and set ``DALI_EXTRA_PATH``.
 
 .. code-block:: bash
 
-  export DALI_EXTRA_PATH=PATH_TO_YOUR_DALI_EXTRA
-  e.g. export DALI_EXTRA_PATH=/home/yourname/workspace/DALI_extra
+  git lfs install
+  git clone https://github.com/NVIDIA/DALI_extra.git ../DALI_extra
+  git -C ../DALI_extra checkout --detach "$(cat DALI_EXTRA_VERSION)"
+  export DALI_EXTRA_PATH="$(cd ../DALI_extra && pwd)"
 
 Run Tests
 +++++++++
 
-DALI tests consist of 2 parts: C++ (GTest) and Python (usually Nose, but that's not always true). To run the tests there are convenient targets for Make, that you can run after building finished
+From the repository root, run the C++ tests with the ``check-gtest`` build target. Replace
+``build`` with your CMake build directory and configure with ``BUILD_TEST=ON``.
 
 .. code-block:: bash
 
-  cd <path_to_DALI>/build
-  make check-gtest check-python
+  cmake --build build --target check-gtest
+
+For Python, ``cmake --build build --target check-python`` builds the Python bindings and
+their dependencies. To execute the core Python QA suite, :ref:`install the bindings from your
+build <PythonBindingsAnchor>` in an active virtual environment, set ``DALI_EXTRA_PATH`` as
+shown above, and use a supported GPU and driver. Run the suite from the repository root as
+follows. The script installs its Python test dependencies in the active environment.
+
+.. code-block:: bash
+
+  (cd qa/TL0_python-self-test-core && ./test.sh)
+
+The Nose2 invocations print ``Ran ... tests`` and ``OK`` when they pass. The script exits
+with status zero when the suite succeeds. See the `contribution guide
+<https://github.com/NVIDIA/DALI/blob/main/CONTRIBUTING.md>`__ for the other sanity suites.
 
 Building DALI with Clang (Unofficial)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -380,10 +389,8 @@ To run with sanitizers enabled issue:
 
 .. note::
 
-   DALI release packages are built with the options listed above set to ON and NVTX turned OFF.
-   Testing is done with the same configuration.
-   We ensure that DALI compiles with all of those options turned OFF, but there may exist
-   cross-dependencies between some of those features.
+   NVTX profiling is enabled by default with the supported CUDA versions. To disable it,
+   configure CMake with ``-DBUILD_NVTX=OFF`` or run ``BUILD_NVTX=OFF ./build.sh`` from ``docker``.
 
 Following CMake parameters could be helpful in setting the right paths:
 

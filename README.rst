@@ -59,13 +59,14 @@ can easily be retargeted to TensorFlow, PyTorch, and PaddlePaddle.
 
     For more information, see the `NVIDIA/skills <https://github.com/NVIDIA/skills>`_ GitHub repository.
 
+.. _readme-pytorch-example:
+
 DALI in action
 --------------
 
-After following the `DALI installation guide <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/installation.html>`__,
-install PyTorch in the same virtual environment using the
-`PyTorch installation selector <https://pytorch.org/get-started/locally/>`__. Select a CUDA
-build for GPU execution or **CPU** for the CPU pipeline example below.
+Follow the `DALI installation guide <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/installation.html>`__,
+then install PyTorch in the same virtual environment. For GPU execution, use the
+`PyTorch installation selector <https://pytorch.org/get-started/locally/>`__ to choose a CUDA build.
 
 .. container:: dali-tabs
 
@@ -74,6 +75,13 @@ build for GPU execution or **CPU** for the CPU pipeline example below.
    Run this example from the root of a DALI checkout. It runs on CPU using the bundled dog
    and kitten images. With CUDA-enabled PyTorch and a supported NVIDIA GPU, set
    ``use_gpu = True`` to run the image preprocessing on the GPU.
+
+   For CPU execution, install ``torch`` from the public PyTorch CPU wheel index in the
+   virtual environment where you installed DALI.
+
+   .. code-block:: bash
+
+      python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 
    .. code-block:: python
 
@@ -113,9 +121,14 @@ build for GPU execution or **CPU** for the CPU pipeline example below.
       batch = next(iter(train_data))[0]
       print(batch['data'].shape, batch['label'].shape)
 
-   The first batch prints ``torch.Size([16, 3, 224, 224]) torch.Size([16, 1])``.
+   The first batch prints ``torch.Size([16, 3, 224, 224]) torch.Size([16, 1])``. The image
+   tensor contains 16 RGB images in channel-first layout. The label tensor contains one
+   class label per image.
 
    **Dynamic mode:**
+
+   The `Dynamic Mode tutorial <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/examples/getting_started/dynamic_mode.html>`__
+   starts with a CPU decoding example using the bundled dog and kitten images.
 
    This example uses a GPU and JPEGs from `DALI_extra <https://github.com/NVIDIA/DALI_extra>`__.
    Install `Git LFS <https://git-lfs.com/>`__ first, then run these commands from the root of
@@ -244,7 +257,9 @@ This avoids pip's ``externally-managed-environment`` error on distributions that
 If ``venv`` is missing on Debian or Ubuntu, install your Python version's ``venv`` package
 (for the system Python, ``sudo apt install python3-venv``), then retry.
 
-Install one of the following wheels.
+Install one of the following published DALI wheels. Use the
+`Compilation Guide <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/compilation.html>`__
+to build and test changes in your local checkout.
 
 .. code-block:: bash
 
@@ -261,9 +276,6 @@ For other installation paths (TensorFlow plugin, older CUDA version, nightly and
 and specific requirements please refer to the `Installation Guide <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/installation.html>`__.
 See its `Docker section <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/installation.html#docker>`__
 for containers that ship with DALI and the final TensorFlow and PaddlePaddle image versions.
-
-To build DALI from source, please refer to the `Compilation Guide <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/compilation.html>`__.
-
 
 ----
 

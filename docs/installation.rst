@@ -114,6 +114,11 @@ DALI is preinstalled in the `PyTorch <https://catalog.ngc.nvidia.com/orgs/nvidia
 and `JAX <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/jax>`__ containers on
 `NVIDIA GPU Cloud <https://ngc.nvidia.com>`__.
 
+If the installation selector cannot look up a tag automatically, choose one from the
+`PyTorch tags <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/pytorch/tags>`__ or
+`JAX tags <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/jax/tags>`__ in the NGC catalog.
+Enter the tag in the selector to generate the ``docker run`` command.
+
 The `TensorFlow <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/tensorflow>`__ and
 `PaddlePaddle <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/paddlepaddle>`__ containers
 are no longer released. Their final tags, ``25.02-tf2-py3`` and ``24.12-py3``, ship DALI 1.46.0
