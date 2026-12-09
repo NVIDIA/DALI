@@ -333,7 +333,8 @@ def main(argv=None):
         print(f"Getting Started images are available at {path}")
         if not _running_in_ipython():
             print(
-                f"Run `export DALI_SAMPLE_IMAGES_PATH={shlex.quote(str(path))}` before starting Jupyter."
+                f"Run `export DALI_SAMPLE_IMAGES_PATH={shlex.quote(str(path))}` "
+                "before starting Jupyter."
             )
 
 

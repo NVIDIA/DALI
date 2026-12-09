@@ -187,6 +187,10 @@ extensions = [
 # notebook source on GitHub and to Google Colab, see docs/examples/running_examples.rst.
 nbsphinx_prolog = f"""
 {{% set notebook = "docs/" ~ env.docname ~ ".ipynb" %}}
+{{% set sample_images = env.docname in (
+    'examples/getting_started/pipeline_mode',
+    'examples/getting_started/dynamic_mode',
+) %}}
 {{% if 'dynamic_mode' in env.docname %}}
 :bdg-primary:`Dynamic Mode`
 {{% endif %}}
@@ -209,7 +213,7 @@ nbsphinx_prolog = f"""
           "{github_ref}/docs/examples/colab_setup.py"
       )
       !curl -sSL $setup_url -o colab_setup.py
-{{% if env.docname in ('examples/getting_started/pipeline_mode', 'examples/getting_started/dynamic_mode') %}}
+{{% if sample_images %}}
       %run colab_setup.py --ref {github_ref} --sample-images --skip-dali-extra
 {{% else %}}
       %run colab_setup.py --ref {github_ref}
