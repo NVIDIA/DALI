@@ -171,6 +171,14 @@ static_assert(std::is_same_v<decltype(i16vec2().length_square()), int64_t>);
 static_assert(std::is_same_v<decltype(u16vec2().length_square()), uint64_t>);
 static_assert(std::is_same_v<decltype(ivec2().length_square()), int64_t>);
 static_assert(std::is_same_v<decltype(uvec2().length_square()), uint64_t>);
+static_assert(std::is_same_v<decltype(i64vec2().length_square()), double>);
+static_assert(std::is_same_v<decltype(u64vec2().length_square()), double>);
+static_assert(std::is_same_v<decltype(ivec2().length_square<double>()), double>);
+static_assert(std::is_same_v<decltype(i8vec2().length()), double>);
+static_assert(std::is_same_v<decltype(u16vec2().length()), double>);
+static_assert(std::is_same_v<decltype(uvec2().length()), double>);
+static_assert(std::is_same_v<decltype(u64vec2().length()), double>);
+static_assert(std::is_same_v<decltype(ivec2().length<float>()), float>);
 
 TEST(Vec, LengthPrecision) {
   // these would overflow, underflow or lose precision in single precision
@@ -203,6 +211,84 @@ DEVICE_TEST(Dev_Vec, LengthPrecision, 1, 1) {
   DEV_EXPECT_EQ(u16vec2(65535, 65535).length_square(), 8589672450u);
   DEV_EXPECT_EQ(ivec2(30000, 40000).length(), 50000.0);
   DEV_EXPECT_EQ(uvec2(60000, 80000).length(), 100000.0);
+}
+
+// The expected values below are exact - the inputs are chosen so that the squares, their sums
+// and the square roots are representable in the floating point type used for computation.
+TEST(Vec, LengthIntOverflow) {
+  // 8-bit: the squares don't fit in the element type
+  EXPECT_EQ(i8vec4(INT8_MIN).length(), 256.0);
+  EXPECT_EQ(u8vec4(UINT8_MAX).length(), 510.0);
+  // 16-bit: the sum of squares doesn't fit in 32 bits
+  EXPECT_EQ(i16vec16(INT16_MIN).length(), 0x1p17);
+  EXPECT_EQ(u16vec16(UINT16_MAX).length(), 262140.0);
+  EXPECT_EQ(i16vec16(INT16_MIN).length<float>(), 0x1p17f);
+  // 32-bit: the squares fit in 64 bits, but their sum doesn't
+  EXPECT_EQ(ivec2(INT32_MIN, INT32_MIN).length(), 1.4142135623730951 * 0x1p31);
+  EXPECT_EQ(ivec4(INT32_MIN).length(), 0x1p32);
+  EXPECT_EQ(ivec16(INT32_MIN).length(), 0x1p33);
+  EXPECT_EQ(ivec4(700000000, 1400000000, 1750000000, 2100000000).length(), 3150000000.0);
+  EXPECT_EQ(uvec2(3000000000u, 4000000000u).length(), 5000000000.0);
+  EXPECT_EQ(uvec4(UINT32_MAX).length(), 8589934590.0);
+  EXPECT_EQ(ivec4(INT32_MIN).length<float>(), 0x1p32f);
+  EXPECT_EQ(uvec2(3000000000u, 4000000000u).length<float>(), 5000000000.0f);
+  // 64-bit: the squares don't fit in 64 bits
+  EXPECT_EQ(i64vec2(3000000000, 4000000000).length(), 5000000000.0);
+  EXPECT_EQ(i64vec2(INT64_MIN, INT64_MIN).length(), 1.4142135623730951 * 0x1p63);
+  EXPECT_EQ(i64vec4(INT64_MIN).length(), 0x1p64);
+  EXPECT_EQ(u64vec2(6000000000u, 8000000000u).length(), 10000000000.0);
+  EXPECT_EQ(u64vec4(UINT64_MAX).length(), 0x1p65);
+  EXPECT_EQ(i64vec2(3000000000, 4000000000).length<float>(), 5000000000.0f);
+  EXPECT_EQ(i64vec2(INT64_MIN, 0).length<float>(), 0x1p63f);
+}
+
+TEST(Vec, LengthSquareIntOverflow) {
+  // A wider accumulator can be requested explicitly
+  EXPECT_EQ(ivec2(INT32_MIN, INT32_MIN).length_square<uint64_t>(), 9223372036854775808u);
+  EXPECT_EQ(ivec4(INT32_MIN).length_square<double>(), 0x1p64);
+  EXPECT_EQ(uvec2(3000000000u, 4000000000u).length_square<double>(), 2.5e19);
+  // 64-bit integers are squared in double precision by default
+  EXPECT_EQ(i64vec2(3000000000, 4000000000).length_square(), 2.5e19);
+  EXPECT_EQ(i64vec4(INT64_MIN).length_square(), 0x1p128);
+  EXPECT_EQ(u64vec4(UINT64_MAX).length_square(), 0x1p130);
+}
+
+DEVICE_TEST(Dev_Vec, LengthIntOverflow, 1, 1) {
+  // 8-bit: the squares don't fit in the element type
+  DEV_EXPECT_EQ(i8vec4(INT8_MIN).length(), 256.0);
+  DEV_EXPECT_EQ(u8vec4(UINT8_MAX).length(), 510.0);
+  // 16-bit: the sum of squares doesn't fit in 32 bits
+  DEV_EXPECT_EQ(i16vec16(INT16_MIN).length(), 0x1p17);
+  DEV_EXPECT_EQ(u16vec16(UINT16_MAX).length(), 262140.0);
+  DEV_EXPECT_EQ(i16vec16(INT16_MIN).length<float>(), 0x1p17f);
+  // 32-bit: the squares fit in 64 bits, but their sum doesn't
+  DEV_EXPECT_EQ(ivec2(INT32_MIN, INT32_MIN).length(), 1.4142135623730951 * 0x1p31);
+  DEV_EXPECT_EQ(ivec4(INT32_MIN).length(), 0x1p32);
+  DEV_EXPECT_EQ(ivec16(INT32_MIN).length(), 0x1p33);
+  DEV_EXPECT_EQ(ivec4(700000000, 1400000000, 1750000000, 2100000000).length(), 3150000000.0);
+  DEV_EXPECT_EQ(uvec2(3000000000u, 4000000000u).length(), 5000000000.0);
+  DEV_EXPECT_EQ(uvec4(UINT32_MAX).length(), 8589934590.0);
+  DEV_EXPECT_EQ(ivec4(INT32_MIN).length<float>(), 0x1p32f);
+  DEV_EXPECT_EQ(uvec2(3000000000u, 4000000000u).length<float>(), 5000000000.0f);
+  // 64-bit: the squares don't fit in 64 bits
+  DEV_EXPECT_EQ(i64vec2(3000000000, 4000000000).length(), 5000000000.0);
+  DEV_EXPECT_EQ(i64vec2(INT64_MIN, INT64_MIN).length(), 1.4142135623730951 * 0x1p63);
+  DEV_EXPECT_EQ(i64vec4(INT64_MIN).length(), 0x1p64);
+  DEV_EXPECT_EQ(u64vec2(6000000000u, 8000000000u).length(), 10000000000.0);
+  DEV_EXPECT_EQ(u64vec4(UINT64_MAX).length(), 0x1p65);
+  DEV_EXPECT_EQ(i64vec2(3000000000, 4000000000).length<float>(), 5000000000.0f);
+  DEV_EXPECT_EQ(i64vec2(INT64_MIN, 0).length<float>(), 0x1p63f);
+}
+
+DEVICE_TEST(Dev_Vec, LengthSquareIntOverflow, 1, 1) {
+  // A wider accumulator can be requested explicitly
+  DEV_EXPECT_EQ(ivec2(INT32_MIN, INT32_MIN).length_square<uint64_t>(), 9223372036854775808u);
+  DEV_EXPECT_EQ(ivec4(INT32_MIN).length_square<double>(), 0x1p64);
+  DEV_EXPECT_EQ(uvec2(3000000000u, 4000000000u).length_square<double>(), 2.5e19);
+  // 64-bit integers are squared in double precision by default
+  DEV_EXPECT_EQ(i64vec2(3000000000, 4000000000).length_square(), 2.5e19);
+  DEV_EXPECT_EQ(i64vec4(INT64_MIN).length_square(), 0x1p128);
+  DEV_EXPECT_EQ(u64vec4(UINT64_MAX).length_square(), 0x1p130);
 }
 
 TEST(Vec, Normalized) {
