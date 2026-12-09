@@ -170,6 +170,14 @@ DALI_HOST_DEV DALI_FORCEINLINE constexpr uint64_t square(uint32_t x) {
   return static_cast<uint64_t>(x) * x;
 }
 
+DALI_HOST_DEV DALI_FORCEINLINE constexpr double square(int64_t x) {
+  return static_cast<double>(x) * x;
+}
+
+DALI_HOST_DEV DALI_FORCEINLINE constexpr double square(uint64_t x) {
+  return static_cast<double>(x) * x;
+}
+
 }  // namespace detail
 
 template <int N, typename T>
@@ -301,8 +309,9 @@ struct vec : vec_base<N, T> {
   DALI_HOST_DEV constexpr const T *end() const { return &v[N]; }
 
   /// @brief Calculates the sum of squares of components.
-  DALI_HOST_DEV DALI_FORCEINLINE constexpr auto length_square() const {
-    auto ret = detail::square(v[0]);
+  template <typename R = decltype(detail::square(T()))>
+  DALI_HOST_DEV DALI_FORCEINLINE constexpr R length_square() const {
+    R ret = detail::square(v[0]);
     for (int i = 1; i < N; i++)
       ret += detail::square(v[i]);
     return ret;
@@ -318,7 +327,11 @@ struct vec : vec_base<N, T> {
   DALI_HOST_DEV inline R length() const {
     static_assert(is_fp_or_half<R>::value, "The return type of `length` must be floating point.");
     static_assert(!std::is_same_v<R, long double>, "`long double` is not supported.");
-    auto lsq = length_square();
+    using S = std::conditional_t<
+      std::is_integral_v<T> && sizeof(T) < 4,
+      uint64_t,
+      std::conditional_t<std::is_same_v<R, double>, double, float>>;
+    auto lsq = length_square<S>();
 #ifdef __CUDA_ARCH__
     // std::sqrt is not usable in device code for all argument types (e.g. integers) - convert
     // the argument explicitly and use the C functions instead.
