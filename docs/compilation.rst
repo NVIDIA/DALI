@@ -1,6 +1,8 @@
 Compiling DALI from Source
 ==========================
 
+.. _DockerBuilderAnchor:
+
 Using Docker builder - recommended
 ----------------------------------
 
@@ -47,7 +49,7 @@ set the following environment variables:
     the supported version check is suppressed, and the user needs to make sure that
     Dockerfile.cudaXXY.deps is present in the `docker/` directory.
 * | NVIDIA_BUILD_ID - Custom ID of the build.
-  | The default is ``1234``.
+  | The default is ``12345``.
 * | CREATE_WHL - Create a standalone wheel.
   | The default is ``YES``.
 * | BUILD_TF_PLUGIN - Create a DALI TensorFlow plugin wheel as well.
@@ -84,8 +86,9 @@ set the following environment variables:
     the previous build.
   | The default is ``NO``.
 * | DALI_BUILD_DIR - where DALI build should happen.
-  | It matters only bit the in-tree build where user may provide different path for every
-    python/CUDA version. The default is ``build-docker-${CMAKE_BUILD_TYPE}-${PYV}-${CUDA_VERSION}``.
+  | Used when ``BUILD_INHOST=YES``. The default is
+    ``build-docker-${CMAKE_BUILD_TYPE}-${CUDA_VER}_${ARCH}``, where ``CUDA_VER`` is
+    ``CUDA_VERSION`` without dots (for example, ``135`` for CUDA 13.5).
 * | ARCH - architecture that DALI is build for, x86_64 and aarch64
     (SBSA - Server Base System Architecture) are supported.
   | The default is ``x86_64``.
@@ -94,20 +97,14 @@ set the following environment variables:
 
 It is worth to mention that build.sh should accept the same set of environment variables as the project CMake.
 
-The recommended command line is:
+For example, to build with CUDA 13.5:
 
 .. code-block:: bash
 
-  CUDA_VERSION=Z ./build.sh
+  CUDA_VERSION=13.5 ./build.sh
 
-For example:
-
-.. code-block:: bash
-
-  CUDA_VERSION=12.1 ./build.sh
-
-Will build CUDA 12.1 based DALI for Python 3 and place relevant Python wheel inside DALI_root/wheelhouse
-The produced DALI wheel and TensorFlow Plugin are compatible with all Python versions supported by DALI.
+The build places the DALI wheel in ``wheelhouse`` at the repository root. The DALI wheel and
+the optional TensorFlow plugin support all Python versions supported by DALI.
 
 ----
 
@@ -327,8 +324,8 @@ Optional CMake Build Parameters
 -  ``BUILD_PYTHON`` - build Python bindings (default: ON)
 -  ``BUILD_TEST`` - include building test suite (default: ON)
 -  ``BUILD_BENCHMARK`` - include building benchmarks (default: ON)
--  ``BUILD_LMDB`` - build with support for LMDB (default: OFF)
--  ``BUILD_NVTX`` - build with NVTX profiling enabled (default: OFF)
+-  ``BUILD_LMDB`` - build with support for LMDB (default: ON, forced OFF when ``BUILD_DALI_NODEPS=ON``)
+-  ``BUILD_NVTX`` - build with NVTX profiling enabled (default: ON for CUDA 10.0 and later, OFF otherwise)
 -  ``BUILD_NVJPEG`` - build the ``nvJPEG`` extension for ``nvImageCodec`` (default: ON, see note below)
 -  ``BUILD_NVJPEG2K`` - build the ``nvJPEG2k`` extension for ``nvImageCodec`` (default: ON, see note below)
 -  ``BUILD_LIBJPEG_TURBO`` - build the ``libjpeg-turbo`` extension for ``nvImageCodec`` (default: ON, see note below)
@@ -341,6 +338,7 @@ Optional CMake Build Parameters
    extensions are built into and registered with the bundled ``nvImageCodec``. With dynamic linking
    (the default), ``nvImageCodec`` discovers and loads extensions at runtime from the installed
    ``nvidia-nvimgcodec-cuXX`` package and these flags have no effect on the resulting DALI binary.
+
 -  ``BUILD_FFTS`` - build with ``ffts`` support (what includes GPU operator based on cuFFT) (default: ON)
 -  ``BUILD_CFITSIO`` - build with ``CFITSIO`` support (default: ON)
 -  ``BUILD_LIBSND`` - build with libsnd support (default: ON)
@@ -348,7 +346,8 @@ Optional CMake Build Parameters
 -  ``BUILD_NVOF`` - build with ``NVIDIA OPTICAL FLOW SDK`` support (default: ON)
 -  ``BUILD_NVDEC`` - build with ``NVIDIA NVDEC`` support (default: ON)
 -  ``BUILD_NVML`` - build with ``NVIDIA Management Library`` (``NVML``) support (default: ON)
--  ``BUILD_CUFILE`` - build with ``GPU Direct Storage`` support (default: ON)
+-  ``BUILD_CUFILE`` - build with ``GPU Direct Storage`` support (default: OFF). Requires external
+   dependencies (``BUILD_DALI_NODEPS=OFF``) and CUDA 12.2 or later on aarch64.
 -  ``BUILD_NVIMAGECODEC`` - build with ``NVIDIA nvImageCodec library`` support (default: ON)
 -  ``VERBOSE_LOGS`` - enables verbose logging in DALI. (default: OFF)
 -  ``WERROR`` - treat all build warnings as errors (default: OFF)

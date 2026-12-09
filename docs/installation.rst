@@ -1,19 +1,18 @@
 Installation
 ============
 
-.. raw:: html
-   :file: install_selector.html
-
 Prerequisites
 -------------
 
-1. Linux x86_64 or aarch64 SBSA.
-2. `NVIDIA driver <https://www.nvidia.com/drivers>`_ supporting
+1. A supported Linux x86_64 or aarch64 SBSA (Server Base System Architecture) host.
+   Run ``uname -sm`` to check your OS and architecture, and compare your distribution
+   against the :doc:`support matrix <support_matrix>`.
+2. For GPU execution, an `NVIDIA driver <https://www.nvidia.com/drivers>`_ supporting
    `CUDA 12.0 <https://developer.nvidia.com/cuda-12-0-0-download-archive>`__ (525.60 or later) or
    `CUDA 13.0 <https://developer.nvidia.com/cuda-13-0-0-download-archive>`__ (580 or later).
-3. For pip packages, the `CUDA Toolkit <https://developer.nvidia.com/cuda-downloads>`_, which DALI
-   links dynamically.
-4. For Docker, the `NVIDIA Container Toolkit <https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html>`_,
+3. For GPU execution with pip packages, the
+   `CUDA Toolkit <https://developer.nvidia.com/cuda-downloads>`_, which DALI links dynamically.
+4. For GPU execution in Docker, the `NVIDIA Container Toolkit <https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html>`_,
    needed by ``docker run --gpus``.
 5. [Optional] One or more of the following deep learning frameworks:
 
@@ -21,6 +20,27 @@ Prerequisites
    * `TensorFlow <https://www.tensorflow.org>`__
    * `JAX <https://jax.dev>`__
    * `PaddlePaddle <https://www.paddlepaddle.org.cn/en>`__
+
+The :doc:`Pipeline Mode tutorial <examples/getting_started/pipeline_mode>` starts with a CPU
+pipeline that runs on a supported Linux host without an NVIDIA GPU or driver.
+
+Choose an installation method
+-----------------------------
+
+Create and activate a virtual environment before running the pip command from the installation
+selector. This avoids the ``externally-managed-environment`` error on systems that manage
+Python through the OS package manager.
+
+.. code-block:: bash
+
+   python3 -m venv .venv
+   source .venv/bin/activate
+
+On Debian or Ubuntu, if ``venv`` is missing, install the ``venv`` package for your Python
+version (``sudo apt install python3-venv`` for the system Python), then rerun the commands.
+
+.. raw:: html
+   :file: install_selector.html
 
 .. _pip wheels:
 .. _install-pip:
@@ -30,8 +50,10 @@ pip
 
 DALI wheels are built per CUDA major version: ``nvidia-dali-cuda120`` for CUDA 12 and
 ``nvidia-dali-cuda130`` for CUDA 13. They are published on PyPI and on https://pypi.nvidia.com,
-for Linux x86_64 and aarch64 SBSA. Please check the :doc:`support matrix <support_matrix>` to see
-if your platform is supported.
+for Linux x86_64 and aarch64 SBSA.
+
+After installing a wheel, run ``python -c 'import nvidia.dali; print(nvidia.dali.__version__)'``.
+The command prints the installed DALI version.
 
 .. note::
 

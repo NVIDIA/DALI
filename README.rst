@@ -62,9 +62,18 @@ can easily be retargeted to TensorFlow, PyTorch, and PaddlePaddle.
 DALI in action
 --------------
 
+After following the `DALI installation guide <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/installation.html>`__,
+install PyTorch in the same virtual environment using the
+`PyTorch installation selector <https://pytorch.org/get-started/locally/>`__. Select a CUDA
+build for GPU execution or **CPU** for the CPU pipeline example below.
+
 .. container:: dali-tabs
 
    **Pipeline mode:**
+
+   Run this example from the root of a DALI checkout. It runs on CPU using the bundled dog
+   and kitten images. With CUDA-enabled PyTorch and a supported NVIDIA GPU, set
+   ``use_gpu = True`` to run the image preprocessing on the GPU.
 
    .. code-block:: python
 
@@ -72,34 +81,17 @@ DALI in action
       import nvidia.dali.types as types
       import nvidia.dali.fn as fn
       from nvidia.dali.plugin.pytorch import DALIGenericIterator
-      import os
 
-      # To run with different data, see documentation of nvidia.dali.fn.readers.file
-      # points to https://github.com/NVIDIA/DALI_extra
-      data_root_dir = os.environ['DALI_EXTRA_PATH']
-      images_dir = os.path.join(data_root_dir, 'db', 'single', 'jpeg')
+      images_dir = "docs/examples/data/images"
+      use_gpu = False
 
 
-      def loss_func(pred, y):
-          pass
-
-
-      def model(x):
-          pass
-
-
-      def backward(loss, model):
-          pass
-
-
-      @pipeline_def(num_threads=4, device_id=0)
+      @pipeline_def(num_threads=4, device_id=0 if use_gpu else None)
       def get_dali_pipeline():
           images, labels = fn.readers.file(
               file_root=images_dir, random_shuffle=True, name="Reader")
-          # decode data on the GPU
           images = fn.decoders.image_random_crop(
-              images, device="mixed", output_type=types.RGB)
-          # the rest of processing happens on the GPU as well
+              images, device="mixed" if use_gpu else "cpu", output_type=types.RGB)
           images = fn.resize(images, resize_x=256, resize_y=256)
           images = fn.crop_mirror_normalize(
               images,
@@ -118,13 +110,24 @@ DALI in action
       )
 
 
-      for i, data in enumerate(train_data):
-          x, y = data[0]['data'], data[0]['label']
-          pred = model(x)
-          loss = loss_func(pred, y)
-          backward(loss, model)
+      batch = next(iter(train_data))[0]
+      print(batch['data'].shape, batch['label'].shape)
+
+   The first batch prints ``torch.Size([16, 3, 224, 224]) torch.Size([16, 1])``.
 
    **Dynamic mode:**
+
+   This example uses a GPU and JPEGs from `DALI_extra <https://github.com/NVIDIA/DALI_extra>`__.
+   Install `Git LFS <https://git-lfs.com/>`__ first, then run these commands from the root of
+   your DALI checkout to fetch the JPEGs at the matching revision.
+
+   .. code-block:: bash
+
+      git lfs install
+      git clone --no-checkout https://github.com/NVIDIA/DALI_extra.git ../DALI_extra
+      GIT_LFS_SKIP_SMUDGE=1 git -C ../DALI_extra checkout --detach "$(cat DALI_EXTRA_VERSION)"
+      git -C ../DALI_extra lfs pull --include='db/single/jpeg/**'
+      export DALI_EXTRA_PATH="$(cd ../DALI_extra && pwd)"
 
    .. code-block:: python
 
@@ -219,23 +222,45 @@ GitHub issue.
 Installing DALI
 ---------------
 
-To install the latest DALI release for the latest CUDA version (12.x)::
+Before installing a DALI wheel, run ``uname -sm`` on your target machine. Use a supported
+Linux host with ``x86_64`` or ``aarch64`` (Arm server with Server Base System Architecture).
+Check your OS and, for GPU execution, your GPU against the
+`platform support matrix <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/support_matrix.html>`__.
+If your machine does not match, use a supported Linux workstation or VM. For a hosted GPU
+environment, see the Google Colab setup linked from the tutorials.
 
-    pip install nvidia-dali-cuda120
-    # or
-    pip install --extra-index-url https://pypi.nvidia.com  --upgrade nvidia-dali-cuda120
+For GPU execution, run ``nvidia-smi`` to check your driver. Use a CUDA 13 wheel with the CUDA
+13 toolkit and driver 580 or later, or a CUDA 12 wheel with the CUDA 12 toolkit and driver
+525.60 or later. CPU-only pipelines can run without a GPU or a working NVIDIA driver.
 
-DALI requires `NVIDIA driver <https://www.nvidia.com/drivers>`__ supporting the appropriate CUDA version.
-In case of DALI based on CUDA 12, it requires `CUDA Toolkit <https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html>`__
-to be installed.
+Create and activate a virtual environment with a supported Python interpreter, such as Python 3.12.
+This avoids pip's ``externally-managed-environment`` error on distributions that manage system Python.
 
-DALI comes preinstalled in the `TensorFlow <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/tensorflow>`__,
-`PyTorch <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/pytorch>`__,
-and `PaddlePaddle <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/paddlepaddle>`__
-containers on `NVIDIA GPU Cloud <https://ngc.nvidia.com>`__.
+.. code-block:: bash
+
+   python3 -m venv .venv
+   source .venv/bin/activate
+
+If ``venv`` is missing on Debian or Ubuntu, install your Python version's ``venv`` package
+(for the system Python, ``sudo apt install python3-venv``), then retry.
+
+Install one of the following wheels.
+
+.. code-block:: bash
+
+   python -m pip install nvidia-dali-cuda130  # CUDA 13 or the CPU tutorial
+   # For CUDA 12, use this command instead:
+   # python -m pip install nvidia-dali-cuda120
+
+Verify the installation with ``python -c 'import nvidia.dali; print(nvidia.dali.__version__)'``.
+It should print the installed DALI version. Then run the
+`Pipeline Mode tutorial <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/examples/getting_started/pipeline_mode.html>`__
+to decode your first batch of images.
 
 For other installation paths (TensorFlow plugin, older CUDA version, nightly and weekly builds, etc),
 and specific requirements please refer to the `Installation Guide <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/installation.html>`__.
+See its `Docker section <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/installation.html#docker>`__
+for containers that ship with DALI and the final TensorFlow and PaddlePaddle image versions.
 
 To build DALI from source, please refer to the `Compilation Guide <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/compilation.html>`__.
 
@@ -245,7 +270,7 @@ To build DALI from source, please refer to the `Compilation Guide <https://docs.
 Examples and Tutorials
 ----------------------
 
-An introduction to DALI can be found in the `Getting Started <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/examples/getting_started.html>`__ page.
+Start with the `Getting Started <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/examples/getting_started/index.html>`__ page.
 
 More advanced examples can be found in the `Examples and Tutorials <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/examples/index.html>`__ page.
 
