@@ -120,10 +120,12 @@ then install PyTorch in the same virtual environment. For GPU execution, use the
 
       batch = next(iter(train_data))[0]
       print(batch['data'].shape, batch['label'].shape)
+      print("Class IDs in this batch:", batch['label'].unique().tolist())
 
    The first batch prints ``torch.Size([16, 3, 224, 224]) torch.Size([16, 1])``. The image
    tensor contains 16 RGB images in channel-first layout. The label tensor contains one
-   class label per image.
+   class label per image. The second line prints ``Class IDs in this batch: [0, 1]``.
+   For these folders, ``0`` means dog and ``1`` means kitten.
 
    **Dynamic mode:**
 
@@ -235,9 +237,10 @@ GitHub issue.
 Installing DALI
 ---------------
 
-Before installing a DALI wheel, run ``uname -sm`` on your target machine. Use a supported
-Linux host with ``x86_64`` or ``aarch64`` (Arm server with Server Base System Architecture).
-Check your OS and, for GPU execution, your GPU against the
+Before installing a DALI wheel, run ``uname -sm`` on your target machine to check the
+architecture and ``cat /etc/os-release`` to check the Linux distribution and release.
+Use a supported Linux host with ``x86_64`` or ``aarch64`` (Arm server with Server Base System
+Architecture). Check your distribution and, for GPU execution, your GPU against the
 `platform support matrix <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/support_matrix.html>`__.
 If your machine does not match, use a supported Linux workstation or VM. For a hosted GPU
 environment, see the Google Colab setup linked from the tutorials.
@@ -246,8 +249,12 @@ For GPU execution, run ``nvidia-smi`` to check your driver. Use a CUDA 13 wheel 
 13 toolkit and driver 580 or later, or a CUDA 12 wheel with the CUDA 12 toolkit and driver
 525.60 or later. CPU-only pipelines can run without a GPU or a working NVIDIA driver.
 
-Create and activate a virtual environment with a supported Python interpreter, such as Python 3.12.
-This avoids pip's ``externally-managed-environment`` error on distributions that manage system Python.
+Run ``python3 --version``. Check **Requires: Python** for your selected release of
+`nvidia-dali-cuda130 <https://pypi.org/project/nvidia-dali-cuda130/>`__ or
+`nvidia-dali-cuda120 <https://pypi.org/project/nvidia-dali-cuda120/>`__. If your default
+interpreter is unsupported, use an installed compatible interpreter, for example
+``python3.12 -m venv .venv``. Creating a virtual environment avoids pip's
+``externally-managed-environment`` error on distributions that manage system Python.
 
 .. code-block:: bash
 
@@ -257,7 +264,7 @@ This avoids pip's ``externally-managed-environment`` error on distributions that
 If ``venv`` is missing on Debian or Ubuntu, install your Python version's ``venv`` package
 (for the system Python, ``sudo apt install python3-venv``), then retry.
 
-Install one of the following published DALI wheels. Use the
+With access to PyPI, install one of the following published DALI wheels. Use the
 `Compilation Guide <https://docs.nvidia.com/deeplearning/dali/user-guide/docs/compilation.html>`__
 to build and test changes in your local checkout.
 

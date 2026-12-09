@@ -1,11 +1,14 @@
 #!/bin/bash -xe
 
+default_cuda_version=13.5
+cuda_versions=(12.0 12.1 12.2 12.3 12.4 12.5 12.6 12.8 12.9 13.0 13.1 13.2 13.3 13.4 13.5)
+
 usage="ENV1=VAL1 ENV2=VAL2 [...] $(basename "$0") [-h] -- this is simple, one click build script for DALI utilizing Docker as
 a build environment
 
 To change build configuration please export appropriate env variables (for exact meaning please check the README):
 PYVER=[default 3.10, required only by Run image]
-CUDA_VERSION=[default 13.5, accepts also 12.0, 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.7, 12.8, 12.9, 13.0, 13.1, 13.2, 13.3, 13.4 and 13.5]
+CUDA_VERSION=[default ${default_cuda_version}, accepted versions: ${cuda_versions[*]}]
 NVIDIA_BUILD_ID=[default 12345]
 CREATE_WHL=[default YES]
 CREATE_RUNNER=[default NO]
@@ -15,7 +18,7 @@ DALI_BUILD_FLAVOR=[default is empty]
 CMAKE_BUILD_TYPE=[default is Release]
 BUILD_INHOST=[create build dir with object outside docker, just mount it as a volume, default is YES]
 REBUILD_BUILDERS=[default is NO]
-DALI_BUILD_DIR=[default is build-docker-\${CMAKE_BUILD_TYPE}-\${CUDA_VERSION}]
+DALI_BUILD_DIR=[default is build-docker-\${CMAKE_BUILD_TYPE}-\${CUDA_VER}_\${ARCH}, where CUDA_VER has no dots]
 ARCH=[default is x86_64]
 WHL_PLATFORM_NAME=[default is manylinux_2_28_x86_64]
 BUILDER_EXTRA_DEPS=[default is scratch]
@@ -40,16 +43,14 @@ shift $((OPTIND - 1))
 export ARCH=${ARCH:-x86_64}
 export PYVER=${PYVER:-3.10}
 export PYV=${PYVER/./}
-export CUDA_VERSION=${CUDA_VERSION:-13.5}
+export CUDA_VERSION=${CUDA_VERSION:-$default_cuda_version}
 export CUDA_VER=${CUDA_VERSION//./}
 
-if [ "${CUDA_VERSION%%\.*}" ]
+if [[ "$CUDA_VERSION" != .* ]]
 then
-  if [ $CUDA_VER != "120" ] && [ $CUDA_VER != "121" ] && [ $CUDA_VER != "122" ] && [ $CUDA_VER != "123" ] && [ $CUDA_VER != "124" ] && \
-     [ $CUDA_VER != "125" ] && [ $CUDA_VER != "126" ] && [ $CUDA_VER != "128" ] && [ $CUDA_VER != "129" ] && [ $CUDA_VER != "130" ] && \
-     [ $CUDA_VER != "131" ] && [ $CUDA_VER != "132" ] && [ $CUDA_VER != "133" ] && [ $CUDA_VER != "134" ] && [ $CUDA_VER != "135" ]
+  if [[ " ${cuda_versions[*]//./} " != *" $CUDA_VER "* ]]
   then
-      echo "Wrong CUDA_VERSION=$CUDA_VERSION provided. Only 12.0, 12.1, 12.2, 12.3, 12.4, 12.5, 12.6, 12.8, 12.9, 13.0, 13.1, 13.2, 13.3, 13.4 and 13.5 are supported."
+      echo "Unsupported CUDA_VERSION=$CUDA_VERSION. Accepted versions: ${cuda_versions[*]}"
       exit 1
   fi
 else

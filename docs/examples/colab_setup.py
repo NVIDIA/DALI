@@ -18,6 +18,8 @@
 The script installs the DALI wheel matching the CUDA version available in the runtime, fetches
 the DALI version and `DALI_extra <https://github.com/NVIDIA/DALI_extra>`_ test data expected by
 the selected DALI revision, and exports ``DALI_EXTRA_PATH`` so that the notebooks can locate it.
+For Getting Started, ``--sample-images --skip-dali-extra`` fetches the bundled dog and kitten
+images instead and sets ``DALI_SAMPLE_IMAGES_PATH``.
 
 Run it from a notebook cell so that the environment variable is set in the kernel process::
 
@@ -32,11 +34,14 @@ It can also be run as a regular script (``python colab_setup.py``); in that case
 import argparse
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 DALI_REPO = "NVIDIA/DALI"
 DALI_EXTRA_URL = "https://github.com/NVIDIA/DALI_extra.git"
@@ -184,6 +189,46 @@ def setup_dali_extra(path, revision):
     return os.path.abspath(path)
 
 
+def setup_sample_images(ref):
+    """Fetch only the bundled Getting Started images from a DALI branch, tag or commit."""
+    sample_dir = "docs/examples/data/images"
+    with tempfile.TemporaryDirectory(
+        prefix="dali-sample-checkout-"
+    ) as temp_dir:
+        _run(["git", "init", "-q", temp_dir])
+        git = ["git", "-C", temp_dir]
+        _run(
+            [
+                *git,
+                "remote",
+                "add",
+                "origin",
+                f"https://github.com/{DALI_REPO}.git",
+            ]
+        )
+        _run([*git, "sparse-checkout", "set", "--no-cone", f"/{sample_dir}/"])
+        _run(
+            [
+                *git,
+                "fetch",
+                "-q",
+                "--depth",
+                "1",
+                "--filter=blob:none",
+                "--",
+                "origin",
+                ref,
+            ]
+        )
+        _run([*git, "checkout", "-q", "--detach", "FETCH_HEAD"])
+        commit = subprocess.check_output(
+            [*git, "rev-parse", "HEAD"], text=True
+        ).strip()
+        path = Path.cwd() / "dali-sample-images" / commit
+        shutil.copytree(Path(temp_dir) / sample_dir, path, dirs_exist_ok=True)
+    return path
+
+
 def _running_in_ipython():
     try:
         get_ipython  # noqa: F821 - defined by IPython/Jupyter kernels
@@ -246,6 +291,11 @@ def main(argv=None):
         dest="fetch_dali_extra",
         help="do not fetch DALI_extra test data",
     )
+    parser.add_argument(
+        "--sample-images",
+        action="store_true",
+        help="fetch the Getting Started images at --ref and set DALI_SAMPLE_IMAGES_PATH",
+    )
     args = parser.parse_args(argv)
 
     dali_version = args.dali_version
@@ -275,6 +325,15 @@ def main(argv=None):
         else:
             print(
                 f"Run `export DALI_EXTRA_PATH={dali_extra_path}` before starting Jupyter."
+            )
+
+    if args.sample_images:
+        path = setup_sample_images(args.ref)
+        os.environ["DALI_SAMPLE_IMAGES_PATH"] = str(path)
+        print(f"Getting Started images are available at {path}")
+        if not _running_in_ipython():
+            print(
+                f"Run `export DALI_SAMPLE_IMAGES_PATH={shlex.quote(str(path))}` before starting Jupyter."
             )
 
 

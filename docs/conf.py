@@ -62,21 +62,15 @@ git_sha = os.getenv("GIT_SHA")
 
 if not git_sha:
     try:
-        git_sha = (
-            subprocess.check_output(
-                ["git", "log", "--pretty=format:'%h'", "-n1"]
-            )
-            .decode("ascii")
-            .replace("'", "")
-            .strip()
-        )
-    except:  # noqa: E722
+        git_sha = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], text=True
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
         git_sha = "0000000"
-
-git_sha = git_sha[:7] if len(git_sha) > 7 else git_sha
 
 # git ref used for links to the sources of the documented revision
 github_ref = git_sha if git_sha != "0000000" else "main"
+git_sha = git_sha[:7]
 github_url = "https://github.com/NVIDIA/DALI"
 
 version = str(version_long + "-" + git_sha)
@@ -215,7 +209,11 @@ nbsphinx_prolog = f"""
           "{github_ref}/docs/examples/colab_setup.py"
       )
       !curl -sSL $setup_url -o colab_setup.py
+{{% if env.docname in ('examples/getting_started/pipeline_mode', 'examples/getting_started/dynamic_mode') %}}
+      %run colab_setup.py --ref {github_ref} --sample-images --skip-dali-extra
+{{% else %}}
       %run colab_setup.py --ref {github_ref}
+{{% endif %}}
 """
 
 # https://stackoverflow.com/questions/67473396/shorten-display-format-of-python-type-annotations-in-sphinx

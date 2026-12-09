@@ -11,6 +11,8 @@ Following these steps, it is possible to recreate Python wheels in a similar fas
 Prerequisites
 ^^^^^^^^^^^^^
 
+.. _NVIDIA Container Toolkit: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
+
 .. table::
 
   +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
@@ -18,7 +20,7 @@ Prerequisites
   +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
   | `Docker <https://docs.docker.com/install/>`_                          | Follow installation guide and manual at the link (version 17.05 or later is required). |
   +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
-  | `NVIDIA Container Toolkit <https://github.com/NVIDIA/nvidia-docker>`_ | Follow installation guide and manual at the link.                                      |
+  | `NVIDIA Container Toolkit`_                                          | Follow the installation guide for your Linux distribution.                              |
   |                                                                       |                                                                                        |
   |                                                                       |                                                                                        |
   |                                                                       | Using NVIDIA Container Toolkit is recommended as nvidia-docker2 is deprecated          |
@@ -227,6 +229,9 @@ have an *unofficial* option to disable them.
 
 Build DALI
 ^^^^^^^^^^
+
+Install CMake 3.25.2 or newer for a bare-metal build. Check the installed version with
+``cmake --version`` before configuring the build.
 
 1. Get DALI source code:
 
