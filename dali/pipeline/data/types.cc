@@ -45,54 +45,65 @@ ScatterGatherPool& ScatterGatherPoolInstance() {
 }
 
 void ScatterGatherCopy(void **dsts, const void **srcs, const Index *sizes, int n, int element_size,
-                       AccessOrder order) {
-  if (!order.is_device()) {
-    CUDAStreamLease stream = CUDAStreamPool::instance().Get();
-    ScatterGatherCopy(dsts, srcs, sizes, n, element_size, stream);
-    AccessOrder::host().wait(stream);
-    return;
-  }
-  auto sc = ScatterGatherPoolInstance().Get(order.stream(), kMaxSizePerBlock);
+                       cudaStream_t stream) {
+  auto sc = ScatterGatherPoolInstance().Get(stream, kMaxSizePerBlock);
   for (int i = 0; i < n; i++) {
     sc->AddCopy(dsts[i], srcs[i], sizes[i] * element_size);
   }
-  sc->Run(order.stream(), true, kernels::ScatterGatherGPU::Method::Kernel);
+  sc->Run(stream, true, kernels::ScatterGatherGPU::Method::Kernel);
 }
 
 void ScatterGatherCopy(void *dst, const void **srcs, const Index *sizes, int n, int element_size,
-                       AccessOrder order) {
-  if (!order.is_device()) {
-    CUDAStreamLease stream = CUDAStreamPool::instance().Get();
-    ScatterGatherCopy(dst, srcs, sizes, n, element_size, stream);
-    AccessOrder::host().wait(stream);
-    return;
-  }
-  auto sc = ScatterGatherPoolInstance().Get(order.stream(), kMaxSizePerBlock);
+                       cudaStream_t stream) {
+  auto sc = ScatterGatherPoolInstance().Get(stream, kMaxSizePerBlock);
   auto *sample_dst = reinterpret_cast<uint8_t*>(dst);
   for (int i = 0; i < n; i++) {
     auto nbytes = sizes[i] * element_size;
     sc->AddCopy(sample_dst, srcs[i], nbytes);
     sample_dst += nbytes;
   }
-  sc->Run(order.stream(), true, kernels::ScatterGatherGPU::Method::Kernel);
+  sc->Run(stream, true, kernels::ScatterGatherGPU::Method::Kernel);
 }
 
 void ScatterGatherCopy(void **dsts, const void *src, const Index *sizes, int n, int element_size,
-                       AccessOrder order) {
-  if (!order.is_device()) {
-    CUDAStreamLease stream = CUDAStreamPool::instance().Get();
-    ScatterGatherCopy(dsts, src, sizes, n, element_size, stream);
-    AccessOrder::host().wait(stream);
-    return;
-  }
-  auto sc = ScatterGatherPoolInstance().Get(order.stream(), kMaxSizePerBlock);
+                       cudaStream_t stream) {
+  auto sc = ScatterGatherPoolInstance().Get(stream, kMaxSizePerBlock);
   auto *sample_src = reinterpret_cast<const uint8_t*>(src);
   for (int i = 0; i < n; i++) {
     auto nbytes = sizes[i] * element_size;
     sc->AddCopy(dsts[i], sample_src, nbytes);
     sample_src += nbytes;
   }
-  sc->Run(order.stream(), true, kernels::ScatterGatherGPU::Method::Kernel);
+  sc->Run(stream, true, kernels::ScatterGatherGPU::Method::Kernel);
+}
+
+/**
+ * @brief Calls `copy` with the order in which a copy between the given backends is issued
+ *
+ * A host-to-host copy runs on the host: `copy` receives `order`, which must not be a stream.
+ * Any other copy needs a CUDA stream. If `order` is a stream, `copy` receives it; otherwise,
+ * `copy` receives a temporary stream and the host waits for that stream before returning.
+ *
+ * Issue all the work of a batched copy in a single `copy` call, so that it takes only one
+ * temporary stream and one host synchronization.
+ */
+template <typename DstBackend, typename SrcBackend, typename CopyFunc>
+void RunInCopyOrder(AccessOrder order, CopyFunc &&copy) {
+  constexpr bool is_host_to_host = std::is_same_v<DstBackend, CPUBackend> &&
+                                   std::is_same_v<SrcBackend, CPUBackend>;
+  if constexpr (is_host_to_host) {
+    // We don't honor stream order for H2H copies so we error out if a stream is passed
+    if (order.is_device())
+      throw std::logic_error("Cannot issue a H2H copy on a stream");
+    copy(order);
+  } else if (order.is_device()) {
+    copy(order);
+  } else {
+    CUDAStreamLease stream = CUDAStreamPool::instance().Get();
+    AccessOrder stream_order = stream;
+    copy(stream_order);
+    CUDA_CALL(cudaStreamSynchronize(stream));
+  }
 }
 
 }  // namespace detail
@@ -118,35 +129,19 @@ void TypeInfo::Copy(
 
   bool cross_device = src_dev_id && dst_dev_id && *src_dev_id != *dst_dev_id;
 
-  if (is_host_to_host) {
-    // We don't honor stream order for H2H copies so we error out if a stream is passed
-    if (order.is_device())
-      throw std::logic_error("Cannot issue a H2H copy on a stream");
-
-    // Call our copy function
-    copier_(dst, src, n);
-  } else {
-    // If the order is not a device stream, use a temporary stream and synchronize with the host
-    CUDAStreamLease tmp_stream;
-    cudaStream_t stream;
-    if (order.is_device()) {
-      stream = order.stream();
-    } else {
-      tmp_stream = CUDAStreamPool::instance().Get();
-      stream = tmp_stream;
-    }
-
-    if (use_copy_kernel && !cross_device) {
+  detail::RunInCopyOrder<DstBackend, SrcBackend>(order, [&](AccessOrder copy_order) {
+    cudaStream_t stream = copy_order.stream();
+    if (is_host_to_host) {
+      // Call our copy function
+      copier_(dst, src, n);
+    } else if (use_copy_kernel && !cross_device) {
       detail::LaunchCopyKernel(dst, src, n * size(), stream);
     } else if (cross_device) {
       CUDA_CALL(cudaMemcpyPeerAsync(dst, *dst_dev_id, src, *src_dev_id, n*size(), stream));
     } else {
       MemCopy(dst, src, n*size(), stream);
     }
-
-    if (!order.is_device())
-      CUDA_CALL(cudaStreamSynchronize(stream));
-  }
+  });
 }
 
 template void TypeInfo::Copy<CPUBackend, CPUBackend>(
@@ -197,15 +192,20 @@ void TypeInfo::Copy(
       bool use_copy_kernel) const {
   constexpr bool is_host_to_host = std::is_same<DstBackend, CPUBackend>::value &&
                                    std::is_same<SrcBackend, CPUBackend>::value;
+  if (n == 0)
+    return;
   // assume same device if either is not set
   bool cross_device = src_dev_id && dst_dev_id && *src_dev_id != *dst_dev_id;
-  if (!is_host_to_host && use_copy_kernel && !cross_device) {
-    detail::ScatterGatherCopy(dsts, srcs, sizes, n, size(), order);
-  } else {
-    for (int i = 0; i < n; i++) {
-      Copy<DstBackend, SrcBackend>(dsts[i], dst_dev_id, srcs[i], src_dev_id, sizes[i], order);
+  detail::RunInCopyOrder<DstBackend, SrcBackend>(order, [&](AccessOrder copy_order) {
+    if (!is_host_to_host && use_copy_kernel && !cross_device) {
+      detail::ScatterGatherCopy(dsts, srcs, sizes, n, size(), copy_order.stream());
+    } else {
+      for (int i = 0; i < n; i++) {
+        Copy<DstBackend, SrcBackend>(dsts[i], dst_dev_id, srcs[i], src_dev_id, sizes[i],
+                                     copy_order);
+      }
     }
-  }
+  });
 }
 
 template void TypeInfo::Copy<CPUBackend, CPUBackend>(
@@ -261,17 +261,22 @@ void TypeInfo::Copy(
       bool use_copy_kernel) const {
   constexpr bool is_host_to_host = std::is_same<DstBackend, CPUBackend>::value &&
                                    std::is_same<SrcBackend, CPUBackend>::value;
+  if (n == 0)
+    return;
   // assume same device if either is not set
   bool cross_device = src_dev_id && dst_dev_id && *src_dev_id != *dst_dev_id;
-  if (!is_host_to_host && use_copy_kernel && !cross_device) {
-    detail::ScatterGatherCopy(dst, srcs, sizes, n, size(), order);
-  } else {
-    auto sample_dst = static_cast<uint8_t*>(dst);
-    for (int i = 0; i < n; i++) {
-      Copy<DstBackend, SrcBackend>(sample_dst, dst_dev_id, srcs[i], src_dev_id, sizes[i], order);
-      sample_dst += sizes[i] * size();
+  detail::RunInCopyOrder<DstBackend, SrcBackend>(order, [&](AccessOrder copy_order) {
+    if (!is_host_to_host && use_copy_kernel && !cross_device) {
+      detail::ScatterGatherCopy(dst, srcs, sizes, n, size(), copy_order.stream());
+    } else {
+      auto sample_dst = static_cast<uint8_t*>(dst);
+      for (int i = 0; i < n; i++) {
+        Copy<DstBackend, SrcBackend>(sample_dst, dst_dev_id, srcs[i], src_dev_id, sizes[i],
+                                     copy_order);
+        sample_dst += sizes[i] * size();
+      }
     }
-  }
+  });
 }
 
 
@@ -328,17 +333,22 @@ void TypeInfo::Copy(
       bool use_copy_kernel) const {
   constexpr bool is_host_to_host = std::is_same<DstBackend, CPUBackend>::value &&
                                    std::is_same<SrcBackend, CPUBackend>::value;
+  if (n == 0)
+    return;
   // assume same device if either is not set
   bool cross_device = src_dev_id && dst_dev_id && *src_dev_id != *dst_dev_id;
-  if (!is_host_to_host && use_copy_kernel && !cross_device) {
-    detail::ScatterGatherCopy(dsts, src, sizes, n, size(), order);
-  } else {
-    auto sample_src = reinterpret_cast<const uint8_t*>(src);
-    for (int i = 0; i < n; i++) {
-      Copy<DstBackend, SrcBackend>(dsts[i], dst_dev_id, sample_src, src_dev_id, sizes[i], order);
-      sample_src += sizes[i] * size();
+  detail::RunInCopyOrder<DstBackend, SrcBackend>(order, [&](AccessOrder copy_order) {
+    if (!is_host_to_host && use_copy_kernel && !cross_device) {
+      detail::ScatterGatherCopy(dsts, src, sizes, n, size(), copy_order.stream());
+    } else {
+      auto sample_src = reinterpret_cast<const uint8_t*>(src);
+      for (int i = 0; i < n; i++) {
+        Copy<DstBackend, SrcBackend>(dsts[i], dst_dev_id, sample_src, src_dev_id, sizes[i],
+                                     copy_order);
+        sample_src += sizes[i] * size();
+      }
     }
-  }
+  });
 }
 
 template void TypeInfo::Copy<CPUBackend, CPUBackend>(
