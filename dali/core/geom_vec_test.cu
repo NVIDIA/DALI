@@ -18,8 +18,9 @@
 #include "dali/core/geom/vec.h"
 
 namespace dali {
+
 template <int N, typename T>
-__device__ DeviceString dev_to_string(const vec<N, T> &v) {
+inline __device__ DeviceString dev_to_string(const vec<N, T> &v) {
   DeviceString str;
   for (int i = 0; i < N; i++) {
     if (i) str += ", ";
@@ -161,7 +162,7 @@ using f16vec2 = vec<2, float16>;
 
 // Checked in both host and device compilation.
 static_assert(std::is_same_v<decltype(vec2().length()), float>);
-static_assert(std::is_same_v<decltype(f16vec2().length()), float>);
+static_assert(std::is_same_v<decltype(f16vec2().length()), float16>);
 static_assert(std::is_same_v<decltype(vec2().length<double>()), double>);
 static_assert(std::is_same_v<decltype(dvec2().length()), double>);
 static_assert(std::is_same_v<decltype(ivec2().length()), double>);

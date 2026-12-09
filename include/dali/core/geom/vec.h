@@ -149,6 +149,11 @@ DALI_HOST_DEV DALI_FORCEINLINE constexpr auto square(T x) {
   return x * x;
 }
 
+DALI_HOST_DEV DALI_FORCEINLINE float square(float16 x) {
+  float f = x;
+  return f * f;
+}
+
 DALI_HOST_DEV DALI_FORCEINLINE constexpr int64_t square(int16_t x) {
   return static_cast<int32_t>(x) * x;
 }
@@ -306,10 +311,13 @@ struct vec : vec_base<N, T> {
   /// @brief Calculates Euclidean length of the vector.
   ///
   /// The default result type is the same as that of `std::sqrt(length_square())`
-  template <typename R = decltype(std::sqrt(detail::square(T())))>
+  template <typename R = std::conditional_t<
+          std::is_same_v<T, float16>,
+          float16,  // float16 returns float16 length despite float16 square returning float
+          decltype(std::sqrt(detail::square(T())))>>
   DALI_HOST_DEV inline R length() const {
     static_assert(is_fp_or_half<R>::value, "The return type of `length` must be floating point.");
-    static_assert(!std::is_same_v<T, long double>, "`long double` is not supported.");
+    static_assert(!std::is_same_v<R, long double>, "`long double` is not supported.");
     auto lsq = length_square();
 #ifdef __CUDA_ARCH__
     // std::sqrt is not usable in device code for all argument types (e.g. integers) - convert
