@@ -2652,12 +2652,12 @@ def test_ts_starting_before_timestamp_wrap_reader_sequences(first_dts, num_negat
 
 @params(*ts_wrap_cases)
 def test_ts_starting_before_timestamp_wrap_file_list_timestamps(first_dts, num_negative):
-    """A file_list range in seconds is in the time of the demuxer: before the wrap, negative"""
+    """A file_list range in seconds is relative to the first frame, also when the timestamps wrap"""
     skip_if_m60()
     first, end = 10, 34  # [first, end): the wrap is in the range in the first case
     with wrapping_ts(first_dts) as path, tempfile.NamedTemporaryFile("w", suffix=".txt") as lst:
         reference, times = pyav_frames_and_times(path)
-        lst.write(f"{path} 0 {times[first]!r} {times[end]!r}\n")
+        lst.write(f"{path} 0 {times[first] - times[0]!r} {times[end] - times[0]!r}\n")
         lst.flush()
 
         @pipeline_def(batch_size=1, num_threads=2, device_id=0)
