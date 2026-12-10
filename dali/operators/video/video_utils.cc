@@ -73,9 +73,9 @@ std::vector<VideoFileMeta> GetVideoFiles(const std::string& file_root,
         file_line.clear();
         string token;
         file_line >> token;
-        throw std::invalid_argument("The " + string(what) + " \"" + token + "\" in file_list at " +
-                                    "line number " + to_string(line_num) + " is not a number, " +
-                                    "filename: " + video_file);
+        throw std::invalid_argument(make_string("The ", what, " \"", token,
+                                                "\" in file_list at line number ", line_num,
+                                                " is not a number (filename: ", video_file, ")."));
       };
       if (file_line >> start) {
         if (file_line >> end) {
