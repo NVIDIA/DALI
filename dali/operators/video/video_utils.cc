@@ -15,6 +15,7 @@
 #include "dali/operators/video/video_utils.h"
 #include <algorithm>
 #include <fstream>
+#include <locale>
 #include <sstream>
 #include <string>
 #include "dali/operators/reader/loader/discover_files.h"
@@ -25,7 +26,8 @@ namespace dali {
 std::vector<VideoFileMeta> GetVideoFiles(const std::string& file_root,
                                          const std::vector<std::string>& filenames, bool use_labels,
                                          const std::vector<int>& labels,
-                                         const std::string& file_list) {
+                                         const std::string& file_list,
+                                         bool skip_equal_start_end, bool reject_malformed) {
   std::vector<VideoFileMeta> file_info;
 
   if (!file_root.empty()) {
@@ -65,16 +67,38 @@ std::vector<VideoFileMeta> GetVideoFiles(const std::string& file_root,
         continue;
       DALI_ENFORCE(label >= 0, "Label value should be >= 0 in file_list at line number: " +
                                    to_string(line_num) + ", filename: " + video_file);
-      if (file_line >> start) {
-        if (file_line >> end) {
-          if (start == end) {
-            DALI_WARN(
-                "Start and end time/frame are the same, skipping the file, in file_list "
-                "at line number: " +
-                to_string(line_num) + ", filename: " + video_file);
-            continue;
+      bool has_end = false;
+      if (reject_malformed) {
+        // Each given value must be a whole token that is a number: "15oops", "-" or "1e" are not.
+        // Read in the classic locale, so that "0.5" stays a number even if the global C++ locale
+        // has a decimal comma.
+        auto parse_number = [&](const string &token, const char *what) {
+          std::istringstream token_stream(token);
+          token_stream.imbue(std::locale::classic());
+          double value = 0;
+          if (!(token_stream >> value) || !token_stream.eof())
+            throw std::invalid_argument(make_string(
+                "The ", what, " \"", token, "\" in file_list at line number ", line_num,
+                " is not a number (filename: ", video_file, ")."));
+          return value;
+        };
+        string token;
+        if (file_line >> token) {
+          start = parse_number(token, "start");
+          if (file_line >> token) {
+            end = parse_number(token, "end");
+            has_end = true;
           }
         }
+      } else if (file_line >> start) {
+        has_end = static_cast<bool>(file_line >> end);
+      }
+      if (has_end && skip_equal_start_end && start == end) {
+        DALI_WARN(
+            "Start and end time/frame are the same, skipping the file, in file_list "
+            "at line number: " +
+            to_string(line_num) + ", filename: " + video_file);
+        continue;
       }
       file_info.push_back(VideoFileMeta{video_file, label, start, end});
     }

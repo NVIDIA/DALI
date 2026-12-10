@@ -2712,6 +2712,80 @@ TEST(VideoUtilsGetVideoFilesTest, FileListTimesAreParsedAsDoubles) {
   EXPECT_EQ(files[1].end, 16777219.0);
 }
 
+TEST(VideoUtilsGetVideoFilesTest, MalformedStartOrEndIsRejectedOnRequest) {
+  char path[] = "/tmp/file_list_malformed_XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  auto remove_list = AtScopeExit([&] { std::remove(path); });
+  auto write_list = [&](const char *contents) {
+    std::ofstream list(path);
+    list << contents;
+  };
+  // An omitted end is 0, the end of the video
+  write_list("video.mp4 0 5\n");
+  auto files = GetVideoFiles("", {}, false, {}, path, false, true);
+  ASSERT_EQ(files.size(), 1u);
+  EXPECT_EQ(files[0].start, 5.0);
+  EXPECT_EQ(files[0].end, 0.0);
+  // A given end or start that is not a number is an error, with the line number
+  write_list("video.mp4 0 1 2\nvideo.mp4 0 5 typo\n");
+  try {
+    GetVideoFiles("", {}, false, {}, path, false, true);
+    FAIL() << "expected an error";
+  } catch (const std::invalid_argument &e) {
+    EXPECT_NE(std::string(e.what()).find("\"typo\" in file_list at line number 2"),
+              std::string::npos) << e.what();
+  }
+  write_list("video.mp4 0 x 10\n");
+  EXPECT_THROW(GetVideoFiles("", {}, false, {}, path, false, true), std::invalid_argument);
+  // A value is a whole token: a number followed by other characters is not a number either
+  for (const char *end : {"15oops", "-", "1e", "nan"}) {
+    write_list((std::string("video.mp4 0 5 ") + end + "\n").c_str());
+    try {
+      GetVideoFiles("", {}, false, {}, path, false, true);
+      FAIL() << "expected an error for the end " << end;
+    } catch (const std::invalid_argument &e) {
+      EXPECT_NE(std::string(e.what()).find(std::string("The end \"") + end + "\""),
+                std::string::npos) << e.what();
+    }
+  }
+  write_list("video.mp4 0 5x 10\n");
+  try {
+    GetVideoFiles("", {}, false, {}, path, false, true);
+    FAIL() << "expected an error";
+  } catch (const std::invalid_argument &e) {
+    EXPECT_NE(std::string(e.what()).find("The start \"5x\""), std::string::npos) << e.what();
+  }
+  // Without reject_malformed, it is read as 0, as the legacy reader does
+  write_list("video.mp4 0 5 typo\n");
+  files = GetVideoFiles("", {}, false, {}, path);
+  ASSERT_EQ(files.size(), 1u);
+  EXPECT_EQ(files[0].end, 0.0);
+}
+
+TEST(VideoUtilsGetVideoFilesTest, EqualStartAndEndAreSkippedOnlyOnRequest) {
+  char path[] = "/tmp/file_list_equal_start_end_XXXXXX";
+  int fd = mkstemp(path);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  auto remove_list = AtScopeExit([&] { std::remove(path); });
+  {
+    std::ofstream list(path);
+    list << "video.mp4 0 10 10\nvideo.mp4 1 10 20\n";
+  }
+  // the legacy reader skips the first entry while parsing the list
+  auto legacy = GetVideoFiles("", {}, false, {}, path);
+  ASSERT_EQ(legacy.size(), 1u);
+  EXPECT_EQ(legacy[0].label, 1);
+  // the experimental one keeps it
+  auto files = GetVideoFiles("", {}, false, {}, path, false);
+  ASSERT_EQ(files.size(), 2u);
+  EXPECT_EQ(files[0].start, 10.0);
+  EXPECT_EQ(files[0].end, 10.0);
+  EXPECT_EQ(files[1].label, 1);
+}
+
 TEST(VideoUtilsSecondsToTimestampTest, SaturatesOutOfRangeTimes) {
   AVRational timebase{1, 90000};
   const int64_t kMax = int64_t(1) << 62;

@@ -24,6 +24,7 @@ extern "C" {
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -55,7 +56,8 @@ inline double TimestampToSeconds(AVRational timebase, int64_t timestamp) {
 namespace detail {
 
 /// Largest magnitude SecondsToTimestamp returns: 2^62 ticks, which no real stream reaches, and
-/// which leaves enough headroom for callers to add a pts offset without overflowing int64_t.
+/// which leaves enough headroom for callers to add the pts offset of a real stream without
+/// overflowing int64_t. A crafted file can have larger pts: see av_sat_add64 at the call site.
 constexpr double kMaxTimestampTicks = 4611686018427387904.0;  // 2^62
 
 /// Converts a whole number of ticks to int64_t, saturating to +-kMaxTimestampTicks -- a plain
@@ -92,9 +94,21 @@ inline int64_t SecondsToTimestamp(AVRational timebase, double seconds, bool roun
   return detail::SaturateTicks(round_down ? std::floor(ticks) : std::ceil(ticks));
 }
 
+/**
+ * @brief Lists the input files of a video reader, from `file_root`, `file_list` or `filenames`.
+ *
+ * @param skip_equal_start_end If true, the `file_list` entries whose start equals their end are
+ *        skipped (with a warning) while the list is parsed, as the legacy `readers.video` does.
+ * @param reject_malformed If true, a start or end of a `file_list` entry that is given but is not
+ *        a number is an error (std::invalid_argument). Otherwise the line is read leniently, as
+ *        the legacy `readers.video` does: a number followed by other characters is that number,
+ *        and a value that is not a number is 0, as is anything after it on the line. An omitted
+ *        start or end is 0 either way.
+ */
 DLL_PUBLIC std::vector<VideoFileMeta> GetVideoFiles(
     const std::string& file_root, const std::vector<std::string>& filenames, bool use_labels,
-    const std::vector<int>& labels, const std::string& file_list);
+    const std::vector<int>& labels, const std::string& file_list,
+    bool skip_equal_start_end = true, bool reject_malformed = false);
 
 enum class FrameNumPolicy {
   None,      // no frame number output
