@@ -24,11 +24,11 @@ namespace dali {
 
 namespace detail {
 
-inline void ValidateTFRecordStringFeature(bool has_bytes_list, int value_count,
+inline void ValidateTFRecordStringFeature(const char *unexpected_kind, int value_count,
                                          const std::string &name, const std::string &source) {
-  if (!has_bytes_list) {
+  if (unexpected_kind != nullptr) {
     throw std::runtime_error(make_string("TFRecord string feature \"", name, "\" in ", source,
-                                         " must be stored as a bytes list."));
+                                         ": expected a bytes list, got ", unexpected_kind, "."));
   }
   if (value_count == 0) {
     throw std::runtime_error(make_string("TFRecord string feature \"", name, "\" in ", source,

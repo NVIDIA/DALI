@@ -23,7 +23,7 @@ namespace dali {
 
 TEST(TFRecordStringFeatureTest, RejectsEmptyBytesList) {
   try {
-    detail::ValidateTFRecordStringFeature(true, 0, "image/encoded", "input.tfrecord");
+    detail::ValidateTFRecordStringFeature(nullptr, 0, "image/encoded", "input.tfrecord");
     FAIL() << "Expected an error for an empty bytes list.";
   } catch (const std::runtime_error &error) {
     EXPECT_STREQ(error.what(),
@@ -33,13 +33,15 @@ TEST(TFRecordStringFeatureTest, RejectsEmptyBytesList) {
 }
 
 TEST(TFRecordStringFeatureTest, RejectsDifferentFeatureKind) {
-  try {
-    detail::ValidateTFRecordStringFeature(false, 0, "image/encoded", "input.tfrecord");
-    FAIL() << "Expected an error for a different feature kind.";
-  } catch (const std::runtime_error &error) {
-    EXPECT_STREQ(error.what(),
-                 "TFRecord string feature \"image/encoded\" in input.tfrecord "
-                 "must be stored as a bytes list.");
+  for (const char *kind : {"an int64 list", "a float list", "no kind set"}) {
+    SCOPED_TRACE(kind);
+    try {
+      detail::ValidateTFRecordStringFeature(kind, 0, "image/encoded", "input.tfrecord");
+      FAIL() << "Expected an error for a different feature kind.";
+    } catch (const std::runtime_error &error) {
+      EXPECT_EQ(error.what(), make_string("TFRecord string feature \"image/encoded\" in "
+                                         "input.tfrecord: expected a bytes list, got ", kind, "."));
+    }
   }
 }
 

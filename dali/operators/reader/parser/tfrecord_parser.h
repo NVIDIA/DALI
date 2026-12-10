@@ -130,8 +130,9 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
             DALI_FAIL("Tensors of strings are not supported.");
           }
           const auto &bytes_list = encoded_feature.bytes_list();
-          detail::ValidateTFRecordStringFeature(encoded_feature.has_bytes_list(),
-                                               bytes_list.value_size(), name, source);
+          detail::ValidateTFRecordStringFeature(
+              UnexpectedStringFeatureKind(encoded_feature.kind_case()),
+              bytes_list.value_size(), name, source);
           const auto &value = bytes_list.value(0);
           output.Resize({static_cast<Index>(value.size())});
           if (!value.empty()) {
@@ -157,6 +158,20 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
   }
 
  private:
+  static const char *UnexpectedStringFeatureKind(tensorflow::Feature::KindCase kind) {
+    switch (kind) {
+      case tensorflow::Feature::kBytesList:
+        return nullptr;
+      case tensorflow::Feature::kFloatList:
+        return "a float list";
+      case tensorflow::Feature::kInt64List:
+        return "an int64 list";
+      case tensorflow::Feature::KIND_NOT_SET:
+        return "no kind set";
+    }
+    return "an unknown kind";
+  }
+
   std::vector<std::string> feature_names_;
   std::vector<Feature> features_;
 
