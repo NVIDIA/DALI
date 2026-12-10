@@ -14,9 +14,8 @@
 
 #include "dali/operators/video/video_utils.h"
 #include <algorithm>
-#include <cmath>
-#include <cstdlib>
 #include <fstream>
+#include <locale>
 #include <sstream>
 #include <string>
 #include "dali/operators/reader/loader/discover_files.h"
@@ -71,11 +70,13 @@ std::vector<VideoFileMeta> GetVideoFiles(const std::string& file_root,
       bool has_end = false;
       if (reject_malformed) {
         // Each given value must be a whole token that is a number: "15oops", "-" or "1e" are not.
+        // The classic locale keeps "0.5" a number when the application sets a locale with a
+        // decimal comma.
         auto parse_number = [&](const string &token, const char *what) {
-          const char *str = token.c_str();
-          char *parsed_end = nullptr;
-          double value = std::strtod(str, &parsed_end);
-          if (parsed_end == str || *parsed_end != '\0' || !std::isfinite(value))
+          std::istringstream token_stream(token);
+          token_stream.imbue(std::locale::classic());
+          double value = 0;
+          if (!(token_stream >> value) || !token_stream.eof())
             throw std::invalid_argument(make_string(
                 "The ", what, " \"", token, "\" in file_list at line number ", line_num,
                 " is not a number (filename: ", video_file, ")."));
