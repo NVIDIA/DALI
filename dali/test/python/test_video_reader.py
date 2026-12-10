@@ -2031,6 +2031,15 @@ def test_file_list_frames_start_past_the_end_of_the_video(device):
 
 
 @cartesian_params(devices)
+def test_file_list_value_that_is_not_a_number_raises(device):
+    # the error names the value and its line; the legacy reader read "typo" as 0 and "15oops" as 15
+    for line, value in (("0 5 typo", "typo"), ("0 15oops", "15oops")):
+        list_file = _write_file_list([f"{VIDEO_0} 0 0 10", f"{VIDEO_0} {line}"])
+        with assert_raises(ValueError, glob=f'*"{value}" in file_list at line number 2*'):
+            _file_list_frame_selection(_experimental_reader(device), list_file)
+
+
+@cartesian_params(devices)
 def test_file_list_timestamps_include_end(device):
     # 1.0 s and 2.0 s are the frames 24 and 48: the frame at the end is included on request
     assert _timestamps_selection(device, "1.0 2.0") == (24, list(range(24, 48)))

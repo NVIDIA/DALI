@@ -70,8 +70,8 @@ std::vector<VideoFileMeta> GetVideoFiles(const std::string& file_root,
       bool has_end = false;
       if (reject_malformed) {
         // Each given value must be a whole token that is a number: "15oops", "-" or "1e" are not.
-        // The classic locale keeps "0.5" a number when the application sets a locale with a
-        // decimal comma.
+        // Read in the classic locale, so that "0.5" stays a number even if the global C++ locale
+        // has a decimal comma.
         auto parse_number = [&](const string &token, const char *what) {
           std::istringstream token_stream(token);
           token_stream.imbue(std::locale::classic());

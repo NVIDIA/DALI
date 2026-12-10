@@ -558,8 +558,7 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
             if (file_list_opts_.include_end)
               end += 1;
             if (start > num_frames) {
-              // 15 significant digits, not make_string's 6: 4294967300 would print as 4.29497e+09,
-              // and a start of 3600.0125 s the same as an end of 3600.008 s.
+              // 15 significant digits, not make_string's 6: 4294967300 would print as 4.29497e+09.
               throw std::runtime_error(make_string(
                   std::setprecision(15), "The start frame ", entry.start,
                   " of the file_list entry for \"", entry.filename,
@@ -616,7 +615,8 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
                  << std::endl;
       }
 
-      // Within [0, num_frames] already; FramesDecoderBase::HandleBoundary relies on it.
+      // Within [0, num_frames] already; clamped again so that the conversion to int is safe and
+      // FramesDecoderBase::HandleBoundary can rely on it.
       entry.start_frame = static_cast<int>(std::clamp<int64_t>(start_frame, 0, num_frames));
       entry.end_frame = static_cast<int>(std::clamp<int64_t>(end_frame, 0, num_frames));
 
@@ -1776,7 +1776,8 @@ This option is mutually exclusive with `filenames` and `file_list`.)code",
                     R"code(Path to the file with a list of ``file label [start [end]]`` values.
 
 ``start`` and ``end`` are optional and can be used to specify the start and end of the video to load.
-The values can be interpreted differently depending on the ``file_list_format``.
+The values can be interpreted differently depending on the ``file_list_format``. A ``start`` or
+``end`` that is given but is not a number is an error.
 
 The ``file`` can be a remote URL, e.g. ``s3://bucket/video.mp4`` or ``gs://bucket/video.mp4``.
 
@@ -1790,9 +1791,10 @@ This option is mutually exclusive with `filenames` and `file_root`.)code",
 * ``timestamps``: Use timestamps in seconds, relative to the first frame of the video.
 
 Negative start and end values count from the end of the video, and an end of 0 (or an omitted
-end) is the end of the video. An end past the end of the video is clamped to it. A start past the
-end of the video is an error, and any other range that is empty once rounded (see
-`file_list_rounding`) is skipped with a warning.
+end) is the end of the video. An end past the end of the video is clamped to the end, and a start
+before the first frame is clamped to the first frame. A start past the end of the video is an
+error, and any other range that is empty once rounded (see `file_list_rounding`) is skipped with a
+warning.
 
 An entry whose start equals its end is skipped with a warning, unless `file_list_include_end` is
 set: then it is resolved like any other range.
