@@ -425,8 +425,8 @@ def test_video_odd_size(codec, container_format, width, height):
             output = read_video_gpu(path, len(reference), op).astype(int)
             assert output.shape == reference.shape, (op, output.shape)
             diff = np.abs(output - reference)
-            # Some GPUs resample the chroma of the last columns at an odd width (DALI-5039), so the
-            # last column is checked separately, more loosely
+            # At an odd width, the GPU conversion and FFmpeg upsample the last chroma samples
+            # differently, so the last column is checked separately, more loosely
             regions = {
                 "all": (diff[:, :, :-1].mean(), 4),
                 "last row": (diff[:, -1, :-1].mean(), 5),
