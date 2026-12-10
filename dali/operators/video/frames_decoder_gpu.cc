@@ -1920,7 +1920,7 @@ bool FramesDecoderGpu::SelectVideoStream(int stream_id) {
 
   assert(stream_id_ >= 0 && stream_id_ < static_cast<int>(ctx_->nb_streams));
   assert(codec_params_);
-  if (!CanDetermineMjpegPixelFormat() || !IsStreamSupported(*codec_params_)) {
+  if (!ProbeMjpegPixelFormat() || !IsStreamSupported(*codec_params_)) {
     return false;
   }
 
