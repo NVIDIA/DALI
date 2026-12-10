@@ -29,6 +29,7 @@
 #include "dali/operators/reader/parser/parser.h"
 #include "dali/operators/reader/parser/tf_feature.h"
 #include "dali/operators/reader/parser/example.pb.h"
+#include "dali/operators/reader/parser/tfrecord_string_feature.h"
 
 namespace dali {
 
@@ -82,12 +83,8 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
       make_string("Error while parsing TFRecord file: ", tensor.GetSourceInfo(),
                   " (raw data length: ", length, " bytes)."));
 
-    ParseFeatures(example.features(), tensor.GetSourceInfo(), ws);
-  }
-
-  void ParseFeatures(const tensorflow::Features &features, const std::string &source,
-                     SampleWorkspace *ws) {
-    const auto &feature_map = features.feature();
+    const auto source = tensor.GetSourceInfo();
+    const auto &feature_map = example.features().feature();
     for (size_t i = 0; i < features_.size(); ++i) {
       auto& output = ws->Output<CPUBackend>(i);
       Feature& f = features_[i];
@@ -132,15 +129,9 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
           if (!f.HasShape() || volume(f.Shape()) > 1) {
             DALI_FAIL("Tensors of strings are not supported.");
           }
-          if (!encoded_feature.has_bytes_list()) {
-            throw std::runtime_error(make_string("TFRecord string feature \"", name, "\" in ",
-                                                 source, " must be stored as a bytes list."));
-          }
           const auto &bytes_list = encoded_feature.bytes_list();
-          if (bytes_list.value_size() == 0) {
-            throw std::runtime_error(make_string("TFRecord string feature \"", name, "\" in ",
-                                                 source, " must contain a bytes value."));
-          }
+          detail::ValidateTFRecordStringFeature(encoded_feature.has_bytes_list(),
+                                               bytes_list.value_size(), name, source);
           const auto &value = bytes_list.value(0);
           output.Resize({static_cast<Index>(value.size())});
           if (!value.empty()) {

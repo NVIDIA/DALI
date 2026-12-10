@@ -16,46 +16,31 @@
 
 #include <gtest/gtest.h>
 #include <stdexcept>
-#include <string>
-#include <vector>
 
-#include "dali/operators/reader/parser/tfrecord_parser.h"
+#include "dali/operators/reader/parser/tfrecord_string_feature.h"
 
 namespace dali {
 
-class TFRecordStringFeatureTest : public ::testing::Test {
- protected:
-  void ExpectRejected(const tensorflow::Features &features, const char *expected_error) {
-    OpSpec spec("readers___TFRecord");
-    spec.AddArg("feature_names", std::vector<std::string>{"image/encoded"});
-    spec.AddArg("features", std::vector<TFUtil::Feature>{
-                               TFUtil::Feature({}, TFUtil::string, {})});
-    TFRecordParser parser(spec);
-    Tensor<CPUBackend> output;
-    SampleWorkspace ws;
-    ws.AddOutput(&output);
-
-    try {
-      parser.ParseFeatures(features, "input.tfrecord", &ws);
-      FAIL() << "Expected invalid string feature to be rejected.";
-    } catch (const std::runtime_error &error) {
-      EXPECT_STREQ(error.what(), expected_error);
-    }
+TEST(TFRecordStringFeatureTest, RejectsEmptyBytesList) {
+  try {
+    detail::ValidateTFRecordStringFeature(true, 0, "image/encoded", "input.tfrecord");
+    FAIL() << "Expected an error for an empty bytes list.";
+  } catch (const std::runtime_error &error) {
+    EXPECT_STREQ(error.what(),
+                 "TFRecord string feature \"image/encoded\" in input.tfrecord "
+                 "must contain a bytes value.");
   }
-};
-
-TEST_F(TFRecordStringFeatureTest, RejectsEmptyBytesList) {
-  tensorflow::Features features;
-  (*features.mutable_feature())["image/encoded"].mutable_bytes_list();
-  ExpectRejected(features, "TFRecord string feature \"image/encoded\" in input.tfrecord "
-                           "must contain a bytes value.");
 }
 
-TEST_F(TFRecordStringFeatureTest, RejectsDifferentFeatureKind) {
-  tensorflow::Features features;
-  (*features.mutable_feature())["image/encoded"].mutable_int64_list();
-  ExpectRejected(features, "TFRecord string feature \"image/encoded\" in input.tfrecord "
-                           "must be stored as a bytes list.");
+TEST(TFRecordStringFeatureTest, RejectsDifferentFeatureKind) {
+  try {
+    detail::ValidateTFRecordStringFeature(false, 0, "image/encoded", "input.tfrecord");
+    FAIL() << "Expected an error for a different feature kind.";
+  } catch (const std::runtime_error &error) {
+    EXPECT_STREQ(error.what(),
+                 "TFRecord string feature \"image/encoded\" in input.tfrecord "
+                 "must be stored as a bytes list.");
+  }
 }
 
 }  // namespace dali
