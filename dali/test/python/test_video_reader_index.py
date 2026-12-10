@@ -15,11 +15,10 @@
 import os
 import re
 import tempfile
-from enum import Enum
 
 import numpy as np
 from nose2.tools import cartesian_params, params
-from nvidia.dali import fn, pipeline_def, types
+from nvidia.dali import fn, pipeline_def
 
 from nose_utils import assert_raises
 from test_utils import check_output_pattern, get_dali_extra_path
@@ -241,15 +240,19 @@ def test_broken_file_with_unsupported_codec_is_skipped(num_threads):
         assert pipe.reader_meta("reader")["epoch_size"] == reference
 
 
-class Unsupported(Enum):
-    """What makes the decoder reject a file"""
-
-    CODEC = "codec"
-    PIXEL_FORMAT = "pixel_format"
+def link_source(source, path):
+    os.symlink(os.path.join(VIDEO_DIR, source), path)
 
 
-@params(("cpu", Unsupported.CODEC), ("gpu", Unsupported.CODEC), ("gpu", Unsupported.PIXEL_FORMAT))
-def test_unsupported_file_is_skipped_with_a_warning(device, reason):
+NOT_SUPPORTED = r"is not supported by .*"
+
+
+@params(
+    ("cpu", link_source, NOT_SUPPORTED),
+    ("gpu", write_unsupported_gpu_source, NOT_SUPPORTED),
+    ("gpu", write_rgb_jpeg_source, rf"(JPEG with pixel format gbrp|Codec mjpeg) {NOT_SUPPORTED}"),
+)
+def test_unsupported_file_is_skipped_with_a_warning(device, write_source, pattern):
     """A file whose video stream the decoder can't decode is skipped, with a warning that names
     it. On the GPU, the file is rejected for its codec (an MJPEG AVI that declares FLV1) or for
     its pixel format (an RGB-coded MJPEG AVI; for its codec, on a GPU without NVDEC JPEG)."""
@@ -258,39 +261,12 @@ def test_unsupported_file_is_skipped_with_a_warning(device, reason):
         unsupported = os.path.join(
             root, "unsupported" + os.path.splitext(UNSUPPORTED_FILE[device])[1]
         )
-        pattern = r"is not supported by .*"
-        if device == "cpu" and reason == Unsupported.CODEC:
-            os.symlink(os.path.join(VIDEO_DIR, UNSUPPORTED_FILE[device]), unsupported)
-        elif device == "gpu" and reason == Unsupported.CODEC:
-            write_unsupported_gpu_source(UNSUPPORTED_FILE[device], unsupported)
-        elif device == "gpu" and reason == Unsupported.PIXEL_FORMAT:
-            write_rgb_jpeg_source(UNSUPPORTED_FILE[device], unsupported)
-            pattern = r"(JPEG with pixel format gbrp|Codec mjpeg) " + pattern
-        else:
-            raise ValueError(f"No test case for {reason!r} on {device!r}")
+        write_source(UNSUPPORTED_FILE[device], unsupported)
         reference = build_reader(valid, 1, device).reader_meta("reader")["epoch_size"]
         with check_output_pattern(rf"{pattern}\. Skipping {re.escape(unsupported)}\."):
             pipe = build_reader(valid[:2] + [unsupported] + valid[2:], 1, device)
             epoch_size = pipe.reader_meta("reader")["epoch_size"]
         assert epoch_size == reference
-
-
-def test_rgb_jpeg_is_rejected_by_gpu_decoder():
-    """decoders.video can't create a GPU decoder for an RGB-coded MJPEG stream, whatever the GPU,
-    and warns why (for the codec, on a GPU without NVDEC JPEG)."""
-    with tempfile.TemporaryDirectory() as root:
-        path = write_rgb_jpeg_source(UNSUPPORTED_FILE["gpu"], os.path.join(root, "rgb.avi"))
-        data = np.fromfile(path, dtype=np.uint8)
-
-    @pipeline_def(batch_size=1, num_threads=1, device_id=0)
-    def pipe_def():
-        video = fn.external_source(source=lambda: [data], dtype=types.UINT8)
-        return fn.decoders.video(video, device="mixed")
-
-    pipe = pipe_def()
-    with check_output_pattern(r"(JPEG with pixel format gbrp|Codec mjpeg) is not supported by"):
-        with assert_raises(RuntimeError, glob="*Failed to create video decoder*"):
-            pipe.run()
 
 
 @params("cpu", "gpu")

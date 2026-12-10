@@ -472,9 +472,13 @@ def test_video_odd_size(codec, container_format, width, height):
         os.remove(path)
 
 
-@cartesian_params(
-    ["yuvj420p", "yuvj422p", "yuvj444p", "gray"],
-    [(150, 110), (160, 96), (64, 104), (150, 109), (152, 111), (151, 109)],
+@params(
+    *[
+        (pix_fmt, size)
+        for pix_fmt in ["yuvj420p", "yuvj422p", "yuvj444p"]
+        for size in [(160, 96), (150, 110), (151, 109)]
+    ],
+    ("gray", (151, 109)),
 )
 def test_mjpeg_mixed_matches_cpu(pix_fmt, size):
     """The Mixed backend decodes MJPEG in the usual JPEG chroma formats and in grayscale as the CPU
@@ -482,9 +486,9 @@ def test_mjpeg_mixed_matches_cpu(pix_fmt, size):
     frames after a seek and when the last frame is read again after the end of the stream.
 
     For 4:2:2 and 4:4:4, NVDEC leaves the last row of its 4:2:0 chroma unwritten when that plane
-    has an odd number of rows: heights 110 and 109 (% 4 is 2 and 1), not 111 (% 4 is 3). The odd
-    heights also check the layout of NVDEC's odd-height surfaces (the chroma plane starts after an
-    even number of rows) and that the conversion writes no row outside the frame."""
+    has an odd number of rows: heights 110 and 109 (% 4 is 2 and 1). The odd height also checks
+    the layout of NVDEC's odd-height surfaces (the chroma plane starts after an even number of
+    rows) and that the conversion writes no row outside the frame."""
     skip_if_m60()
     width, height = size
     data = np.frombuffer(

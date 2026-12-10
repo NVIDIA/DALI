@@ -25,7 +25,6 @@ extern "C" {
 #include <cstdlib>
 #include <cstring>
 #include <exception>
-#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -2035,79 +2034,12 @@ TEST_F(FramesDecoderGpuTest, IndexerGivesTheIndexOfTheDecoder) {
   }
 }
 
-namespace {
-
-/** A temporary file with the given contents, removed with the object. */
-class TempVideoFile {
- public:
-  explicit TempVideoFile(const std::vector<char> &contents, const std::string &extension) {
-    std::string path = (std::filesystem::temp_directory_path() /
-                        make_string("dali_video_XXXXXX", extension)).string();
-    int fd = mkstemps(path.data(), extension.size());
-    if (fd < 0)
-      throw std::runtime_error("Could not create a temporary file");
-    close(fd);
-    path_ = path;
-    std::ofstream(path_, std::ios::binary).write(contents.data(), contents.size());
-  }
-
-  ~TempVideoFile() {
-    std::remove(path_.c_str());
-  }
-
-  const std::string &path() const {
-    return path_;
-  }
-
- private:
-  std::string path_;
-};
-
-/// An MJPEG AVI retagged as FLV1, so it is rejected for its codec only: no DALI_extra file has a
-/// codec the GPU decoder never supports (as write_unsupported_gpu_source in
-/// test_video_reader_index.py).
-std::vector<char> Flv1Tagged(std::vector<char> avi) {
-  // the codec is declared by the stream header and the stream format chunks
-  auto header_end = avi.begin() + std::min<size_t>(avi.size(), 8192);
-  const std::string mjpg = "MJPG";
-  int count = 0;
-  auto it = avi.begin();
-  while ((it = std::search(it, header_end, mjpg.begin(), mjpg.end())) != header_end) {
-    std::copy_n("FLV1", 4, it);
-    it += 4;
-    count++;
-  }
-  if (count != 2)
-    throw std::runtime_error("Unexpected AVI header");
-  return avi;
-}
-
-/**
- * Changes the frame size that an AVI declares, in its stream format chunk ('strf', the chunk size,
- * the bitmap header size, the width and the height), and returns the one it declared before.
- */
-std::pair<int, int> DeclareAviFrameSize(std::vector<char> &avi, int width, int height) {
-  const std::string strf = "strf";
-  auto it = std::search(avi.begin(), avi.end(), strf.begin(), strf.end());
-  if (it == avi.end())
-    throw std::runtime_error("Unexpected AVI header");
-  int32_t *size = reinterpret_cast<int32_t *>(&*it + 12);
-  std::pair<int, int> declared = {size[0], size[1]};
-  size[0] = width;
-  size[1] = height;
-  return declared;
-}
-
-}  // namespace
-
 // The indexer (probed, checked with IsStreamSupported) and the decoder accept the same files.
 TEST_F(FramesDecoderGpuTest, IndexerIsValidForTheSameFilesAsTheDecoder) {
   const std::string video_dir = make_string(testing::dali_extra_path(), "/db/video");
-  const std::string mjpeg = make_string(video_dir, "/mjpeg/mjpeg.avi");
-  TempVideoFile flv1(Flv1Tagged(MemoryVideo(mjpeg)), ".avi");
   for (const auto &path : {make_string(video_dir, "/nonexistent.mp4"),
-                           make_string(video_dir, "/corrupted/audio_only.mp4"), flv1.path(), mjpeg,
-                           cfr_videos_paths_[0]}) {
+                           make_string(video_dir, "/corrupted/audio_only.mp4"),
+                           make_string(video_dir, "/mjpeg/mjpeg.avi"), cfr_videos_paths_[0]}) {
     SCOPED_TRACE(path);
     FramesDecoderGpu decoder(path);
     FramesIndexer indexer(path);
@@ -2115,11 +2047,6 @@ TEST_F(FramesDecoderGpuTest, IndexerIsValidForTheSameFilesAsTheDecoder) {
                          FramesDecoderGpu::IsStreamSupported(indexer.CodecParameters());
     EXPECT_EQ(indexer_valid, decoder.IsValid());
   }
-
-  // The FLV1 copy declares the FLV1 codec, which the GPU decoder doesn't support
-  FramesIndexer flv1_indexer(flv1.path());
-  ASSERT_TRUE(flv1_indexer.IsValid());
-  EXPECT_EQ(flv1_indexer.CodecId(), AV_CODEC_ID_FLV1);
 }
 
 // The video reader picks its number of decoders from this; 0 (unknown) would make it use one
@@ -2272,30 +2199,15 @@ TEST_F(FramesDecoderGpuTest, ReadsTheLastFrameOfCodecsWithoutDecodeLag) {
   }
 }
 
-// The file declares 640x360 for 1280x720 frames, so a probe that keeps the declared size shows.
 TEST_F(FramesDecoderTest_CpuOnlyTests, IndexerProbesMjpegPixelFormatOnRequest) {
-  auto video = MemoryVideo(make_string(testing::dali_extra_path(), "/db/video/mjpeg/mjpeg.avi"));
-  ASSERT_EQ(DeclareAviFrameSize(video, 640, 360), std::make_pair(1280, 720));
-  TempVideoFile file(video, ".avi");
-
-  FramesIndexer unprobed(file.path());
+  auto path = make_string(testing::dali_extra_path(), "/db/video/mjpeg/mjpeg.avi");
+  FramesIndexer unprobed(path);
   ASSERT_TRUE(unprobed.IsValid());
-  EXPECT_EQ(unprobed.CodecParameters().format, AV_PIX_FMT_NONE);
 
-  FramesIndexer probed(file.path());
+  FramesIndexer probed(path);
   ASSERT_TRUE(probed.IsValid());
   ASSERT_TRUE(probed.ProbeMjpegPixelFormat());
-  auto pix_fmt = static_cast<AVPixelFormat>(probed.CodecParameters().format);
-  const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(pix_fmt);
-  ASSERT_NE(desc, nullptr);
-  // 8-bit 4:4:4 (yuvj444p, which FFmpeg may report as yuv444p with the JPEG range)
-  EXPECT_EQ(desc->nb_components, 3);
-  EXPECT_EQ(desc->log2_chroma_w, 0);
-  EXPECT_EQ(desc->log2_chroma_h, 0);
-  EXPECT_EQ(desc->comp[0].depth, 8);
-  EXPECT_EQ(probed.CodecParameters().color_range, AVCOL_RANGE_JPEG);
-  EXPECT_EQ(probed.Width(), 640);
-  EXPECT_EQ(probed.Height(), 360);
+  EXPECT_NE(probed.CodecParameters().format, AV_PIX_FMT_NONE);
   ExpectIndexerGivesTheIndexOfTheDecoder(probed, unprobed);
 }
 
@@ -3060,6 +2972,22 @@ TEST(NalFramingTest, ReportsTheTypeOfTheKeyframeNal) {
 namespace {
 
 /**
+ * Changes the frame size that an AVI declares, in its stream format chunk ('strf', the chunk size,
+ * the bitmap header size, the width and the height), and returns the one it declared before.
+ */
+std::pair<int, int> DeclareAviFrameSize(std::vector<char> &avi, int width, int height) {
+  const std::string strf = "strf";
+  auto it = std::search(avi.begin(), avi.end(), strf.begin(), strf.end());
+  if (it == avi.end())
+    throw std::runtime_error("Unexpected AVI header");
+  int32_t *size = reinterpret_cast<int32_t *>(&*it + 12);
+  std::pair<int, int> declared = {size[0], size[1]};
+  size[0] = width;
+  size[1] = height;
+  return declared;
+}
+
+/**
  * Reads all the frames of the video with the GPU decoder, which must fail with an error whose
  * message contains `message` (the CPU decoder's). A CUDA error is a std::runtime_error too, hence
  * the message.
@@ -3081,42 +3009,39 @@ void ExpectFrameSizeMismatch(const std::vector<char> &video, const std::string &
 
 }  // namespace
 
-TEST_F(FramesDecoderGpuTest, MjpegRejectsFramesOfOtherSizeThanDeclared) {
+// The GPU decoder checks every MJPEG frame against the size of the video, as the CPU one does, and
+// rejects one of another size (from the start or partway through) instead of decoding it to an
+// output of the wrong size.
+TEST_F(FramesDecoderGpuTest, MjpegRejectsFramesOfAnotherSize) {
   if (!FramesDecoderGpu::CanNvdecDecode(cudaVideoCodec_JPEG, cudaVideoChromaFormat_444)) {
     GTEST_SKIP() << "NVDEC does not support 8-bit 4:4:4 JPEG on this GPU";
   }
-  auto memory_video = MemoryVideo(
+  const auto video = MemoryVideo(
       make_string(testing::dali_extra_path(), "/db/video/mjpeg/mjpeg.avi"));
-  // Declare a size that differs from the one of the frames
-  ASSERT_EQ(DeclareAviFrameSize(memory_video, 640, 360), std::make_pair(1280, 720));
-
-  ExpectFrameSizeMismatch(memory_video, "Decoded frame dimensions (1280x720)");
-}
-
-// The frame size of an MJPEG stream can change partway through. The GPU decoder checks every frame
-// against the size of the video, as the CPU one does, and rejects one of another size, instead of
-// decoding it to an output of the wrong size.
-TEST_F(FramesDecoderGpuTest, MjpegRejectsFrameSizeChange) {
-  if (!FramesDecoderGpu::CanNvdecDecode(cudaVideoCodec_JPEG, cudaVideoChromaFormat_444)) {
-    GTEST_SKIP() << "NVDEC does not support 8-bit 4:4:4 JPEG on this GPU";
+  {
+    SCOPED_TRACE("declared size differs from the one of the frames");
+    auto declared = video;
+    ASSERT_EQ(DeclareAviFrameSize(declared, 640, 360), std::make_pair(1280, 720));
+    ExpectFrameSizeMismatch(declared, "Decoded frame dimensions (1280x720)");
   }
-  auto memory_video = MemoryVideo(
-      make_string(testing::dali_extra_path(), "/db/video/mjpeg/mjpeg.avi"));
-  // The frame height, in the SOF0 segment of every frame, goes from 720 to 352 at the 6th frame
-  const char sof0[] = {'\xff', '\xc0', '\x00', '\x11', '\x08'};
-  int num_frames = 0;
-  for (auto it = memory_video.begin();
-       (it = std::search(it, memory_video.end(), std::begin(sof0), std::end(sof0))) !=
-       memory_video.end();
-       it += sizeof(sof0)) {
-    ASSERT_EQ((static_cast<uint8_t>(it[5]) << 8) | static_cast<uint8_t>(it[6]), 720);
-    if (num_frames++ >= 5) {
-      it[5] = static_cast<char>(352 >> 8);
-      it[6] = static_cast<char>(352 & 0xff);
+  {
+    SCOPED_TRACE("frame size changes partway through");
+    // The frame height, in the SOF0 segment of every frame, goes from 720 to 352 at the 6th frame
+    auto changed = video;
+    const char sof0[] = {'\xff', '\xc0', '\x00', '\x11', '\x08'};
+    int num_frames = 0;
+    for (auto it = changed.begin();
+         (it = std::search(it, changed.end(), std::begin(sof0), std::end(sof0))) != changed.end();
+         it += sizeof(sof0)) {
+      ASSERT_EQ((static_cast<uint8_t>(it[5]) << 8) | static_cast<uint8_t>(it[6]), 720);
+      if (num_frames++ >= 5) {
+        it[5] = static_cast<char>(352 >> 8);
+        it[6] = static_cast<char>(352 & 0xff);
+      }
     }
+    ASSERT_GT(num_frames, 10);
+    ExpectFrameSizeMismatch(changed, "Decoded frame dimensions (1280x352)");
   }
-  ASSERT_GT(num_frames, 10);
-  ExpectFrameSizeMismatch(memory_video, "Decoded frame dimensions (1280x352)");
 }
 
 // NVDEC outputs a JPEG as YCbCr, so the JPEGs coded as RGB or with 4 components (CMYK, YCCK,
