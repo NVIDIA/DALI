@@ -283,9 +283,10 @@ FileListRounding ParseFileListRounding(const std::string &s) {
 
 boundary::BoundaryType GetReaderBoundaryType(const OpSpec &spec) {
   if (spec.HasArgument("pad_sequences")) {
-    DALI_ENFORCE(!spec.HasArgument("pad_mode"),
-                 "The deprecated argument `pad_sequences` cannot be used together with `pad_mode`. "
-                 "Use `pad_mode` only.");
+    if (spec.HasArgument("pad_mode"))
+      throw std::invalid_argument(
+          "The deprecated argument `pad_sequences` cannot be used together with `pad_mode`. "
+          "Use `pad_mode` only.");
     return spec.GetArgument<bool>("pad_sequences") ? boundary::BoundaryType::CONSTANT
                                                     : boundary::BoundaryType::ISOLATED;
   }
@@ -294,12 +295,13 @@ boundary::BoundaryType GetReaderBoundaryType(const OpSpec &spec) {
 
 // Validated also without a file_list, so a typo in an option is an error.
 FileListOptions GetFileListOptions(const OpSpec &spec) {
-  FileListOptions opts;
+  FileListOptions opts = {};
 
   if (spec.HasArgument("file_list_frame_num")) {
-    DALI_ENFORCE(!spec.HasArgument("file_list_format"),
-                 "The deprecated argument `file_list_frame_num` cannot be used together with "
-                 "`file_list_format`. Use `file_list_format` only.");
+    if (spec.HasArgument("file_list_format"))
+      throw std::invalid_argument(
+          "The deprecated argument `file_list_frame_num` cannot be used together with "
+          "`file_list_format`. Use `file_list_format` only.");
     opts.format = spec.GetArgument<bool>("file_list_frame_num") ? FileListFormat::kFrames
                                                                 : FileListFormat::kTimestamps;
   } else {
@@ -307,9 +309,10 @@ FileListOptions GetFileListOptions(const OpSpec &spec) {
   }
 
   if (spec.HasArgument("file_list_include_preceding_frame")) {
-    DALI_ENFORCE(!spec.HasArgument("file_list_rounding"),
-                 "The deprecated argument `file_list_include_preceding_frame` cannot be used "
-                 "together with `file_list_rounding`. Use `file_list_rounding` only.");
+    if (spec.HasArgument("file_list_rounding"))
+      throw std::invalid_argument(
+          "The deprecated argument `file_list_include_preceding_frame` cannot be used "
+          "together with `file_list_rounding`. Use `file_list_rounding` only.");
     opts.rounding = spec.GetArgument<bool>("file_list_include_preceding_frame")
                         ? FileListRounding::kStartDownEndUp
                         : FileListRounding::kStartUpEndDown;
@@ -375,8 +378,8 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
       if (spec.HasArgument("step")) {
         DALI_WARN("uniform_sample=True: the `step` argument is ignored.");
       }
-      if (spec.HasArgument("pad_mode")) {
-        DALI_WARN("uniform_sample=True: the `pad_mode` argument is ignored. "
+      if (spec.HasArgument("pad_mode") || spec.HasArgument("pad_sequences")) {
+        DALI_WARN("uniform_sample=True: the `pad_mode` (or `pad_sequences`) argument is ignored. "
                   "Frames are repeated when sequence_length exceeds the number of available frames.");
       }
     }
@@ -1683,9 +1686,9 @@ The ``video`` output is ``uint8``, with values in ``[0, 255]``.
 gives values in ``[0, 1]``.
 
 Videos tagged as BT.709 are converted to RGB with the BT.709 matrix, and other videos with BT.601.
-The number of frames of a video is the number of frames in its stream. With ``device='gpu'``, the
-frames have the size of the picture in the stream, which is smaller than the size declared by the
-container when the stream crops the picture.
+The number of frames of a video is the number of frames in its stream. For H.264 and HEVC with
+``device='gpu'``, the frames have the size of the picture in the stream, which can differ from the
+size declared by the container when the stream crops the picture.
 
 Empty ``filenames``, ``file_root`` or ``file_list``, and ``labels=[]``, are errors: omit the
 argument instead, or pass ``labels=list(range(len(filenames)))``.

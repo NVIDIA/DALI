@@ -1859,7 +1859,7 @@ def test_uint8_output_divided_by_255_matches_legacy_normalized_float():
 )
 def test_legacy_argument_conflicts_with_its_replacement(device, conflict):
     # also without a file_list
-    with assert_raises(RuntimeError, glob="*cannot be used together*"):
+    with assert_raises(ValueError, glob="cannot be used together"):
         _build_reader(device, **conflict)
 
 
