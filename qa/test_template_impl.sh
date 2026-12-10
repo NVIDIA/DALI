@@ -249,7 +249,9 @@ do
                     pip uninstall -y `pip list | grep nvidia-dali | cut -d " " -f1` || true
                     pip install /opt/dali/nvidia_dali*.whl;
                 fi
-                pip install /opt/dali/nvidia_dali_tf_plugin*.tar.gz --no-build-isolation;
+                # libasan preloaded with start_deactivated flags memory CPython allocated before activation
+                ${DALI_ENABLE_SANITIZERS:+env -u LD_PRELOAD ASAN_OPTIONS=${ASAN_OPTIONS}:verify_asan_link_order=0} \
+                    pip install /opt/dali/nvidia_dali_tf_plugin*.tar.gz --no-build-isolation;
             fi
             # if we are using any cuda or nvidia-tensorflow wheels (nvidia-npp, nvidia-nvjpeg or nvidia-cufft)
             # unset LD_LIBRARY_PATH to not used cuda from /usr/local/ but from wheels
