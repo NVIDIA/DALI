@@ -15,27 +15,36 @@
 #include <gtest/gtest.h>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 #include "dali/operators/reader/parser/caffe_parser.h"
 
 namespace dali {
 
 TEST(CaffeRawImageSizeTest, RejectsNegativeDimensions) {
-  EXPECT_THROW(detail::ValidateCaffeRawImageSize(-1, 0, 1, 0), std::runtime_error);
-  EXPECT_THROW(detail::ValidateCaffeRawImageSize(0, -1, 1, 0), std::runtime_error);
-  EXPECT_THROW(detail::ValidateCaffeRawImageSize(1, 0, -1, 0), std::runtime_error);
+  EXPECT_THROW(detail::ValidateCaffeRawImageSize(-1, 0, 1, 0, ""), std::runtime_error);
+  EXPECT_THROW(detail::ValidateCaffeRawImageSize(0, -1, 1, 0, ""), std::runtime_error);
+  EXPECT_THROW(detail::ValidateCaffeRawImageSize(1, 0, -1, 0, ""), std::runtime_error);
 }
 
 TEST(CaffeRawImageSizeTest, ComputesSizeAboveInt32Range) {
   constexpr int extent = std::numeric_limits<int>::max();
   constexpr uint64_t expected = 3ULL * extent;
-  EXPECT_NO_THROW(detail::ValidateCaffeRawImageSize(extent, 3, 1, expected));
-  EXPECT_THROW(detail::ValidateCaffeRawImageSize(extent, 3, 1, 1), std::runtime_error);
+  EXPECT_NO_THROW(detail::ValidateCaffeRawImageSize(extent, 3, 1, expected, ""));
+  EXPECT_THROW(detail::ValidateCaffeRawImageSize(extent, 3, 1, 1, ""), std::runtime_error);
 }
 
 TEST(CaffeRawImageSizeTest, RejectsSizeAboveIndexRange) {
   constexpr int extent = std::numeric_limits<int>::max();
-  EXPECT_THROW(detail::ValidateCaffeRawImageSize(extent, extent, extent, 1), std::runtime_error);
+  constexpr std::string_view source_info = "images.lmdb at key 00000000";
+  try {
+    detail::ValidateCaffeRawImageSize(extent, extent, extent, 1, source_info);
+    FAIL() << "Expected an overflow error";
+  } catch (const std::runtime_error &e) {
+    std::string_view message = e.what();
+    EXPECT_NE(message.find("require more than"), std::string_view::npos) << message;
+    EXPECT_NE(message.find(source_info), std::string_view::npos) << message;
+  }
 }
 
 }  // namespace dali

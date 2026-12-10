@@ -18,12 +18,22 @@
 
 namespace dali {
 
-TEST(MathUtilTest, MulOverflow) {
+TEST(MathUtil, MulOverflow) {
   constexpr int64_t max = std::numeric_limits<int64_t>::max();
   int64_t result;
   EXPECT_FALSE(mul_overflow(result, max, 1));
   EXPECT_EQ(result, max);
   EXPECT_TRUE(mul_overflow(result, max, 2));
+}
+
+TEST(MathUtil, MulOverflowUsesResultType) {
+  uint32_t unsigned_result;
+  EXPECT_TRUE(mul_overflow(unsigned_result, -1, 1));
+
+  int32_t narrow_result;
+  EXPECT_TRUE(mul_overflow(narrow_result, int64_t{1} << 40, 1));
+  EXPECT_FALSE(mul_overflow(narrow_result, int64_t{1} << 20, 2));
+  EXPECT_EQ(narrow_result, 1 << 21);
 }
 
 TEST(MathUtil, rsqrt) {

@@ -215,20 +215,26 @@ def _create_lmdb_with_bytes(record):
     return tmp_dir
 
 
-@params((2, b"abcd"), (0, b""), (2, b"abc"))
-def test_caffe_reader_validates_raw_image_size(height, image):
+def _raw_caffe_record(height, image):
     # Datum fields: channels=1, height, width=2, data, encoded=false.
-    record = bytes([0x08, 1, 0x10, height, 0x18, 2, 0x22, len(image)]) + image + b"\x38\x00"
+    return bytes([0x08, 1, 0x10, height, 0x18, 2]) + _bytes_field(4, image) + b"\x38\x00"
 
-    with _create_lmdb_with_bytes(record) as path:
+
+@params((2, b"abcd"), (0, b""))
+def test_caffe_reader_valid_raw_image(height, image):
+    with _create_lmdb_with_bytes(_raw_caffe_record(height, image)) as path:
         pipe = caffe_pipe(fn.readers.caffe, path, device_id=None, batch_size=1)
-        if len(image) == height * 2:
-            data, _ = pipe.run()
-            expected = np.frombuffer(image, dtype=np.uint8).reshape(height, 2, 1)
-            assert_array_equal(data[0].as_array(copy=True), expected)
-        else:
-            with assert_raises(RuntimeError, glob="*require 4 bytes, got 3 bytes.*"):
-                pipe.run()
+        data, _ = pipe.run()
+        expected = np.frombuffer(image, dtype=np.uint8).reshape(height, 2, 1)
+        assert_array_equal(data[0].as_array(copy=True), expected)
+
+
+@params((2, b"abc", "require 4 bytes, got 3 bytes."))
+def test_caffe_reader_rejects_raw_image_size_mismatch(height, image, diagnostic):
+    with _create_lmdb_with_bytes(_raw_caffe_record(height, image)) as path:
+        pipe = caffe_pipe(fn.readers.caffe, path, device_id=None, batch_size=1)
+        with assert_raises(RuntimeError, glob=f"*{diagnostic} Record: {path} at key 00000000.*"):
+            pipe.run()
 
 
 def test_caffe2_parser_label_index_out_of_bounds_sparse():
