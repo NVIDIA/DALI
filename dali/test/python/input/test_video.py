@@ -258,12 +258,10 @@ def test_video_input_input_queue(device, n_test_files):
 
 @params(*itertools.product(device_values, (0, -3)))
 def test_video_input_invalid_sequence_length(device, sequence_length):
-    """
-    sequence_length < 1 used to divide by zero (SIGFPE) or give an out-of-bounds shape.
-    """
+    """Rejects a sequence_length below 1"""
     input_name = "VIDEO_INPUT"
     with assert_raises(
-        RuntimeError, glob=f"*sequence_length must be at least 1, got {sequence_length}*"
+        RuntimeError, glob=f"sequence_length must be at least 1, got {sequence_length}"
     ):
         input_pipe = video_input_pipeline(
             input_name=input_name,

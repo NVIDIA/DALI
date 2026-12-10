@@ -1246,13 +1246,13 @@ def test_invalid_frame_selection_args(device, args_and_error):
         return fn.experimental.decoders.video(data, device=device, **args)
 
     pipe = pipeline()
-    with assert_raises(RuntimeError, glob=f"*{error}*"):
+    with assert_raises(RuntimeError, glob=error):
         pipe.run()
 
 
 @params("cpu", "mixed")
 def test_invalid_per_sample_stride(device):
-    """The arguments are checked per sample: only the second sample is invalid"""
+    """Rejects a stride that is invalid only for the second sample, naming that sample"""
     skip_if_m60()
     encoded = np.fromfile(cfr_files[0], dtype=np.uint8)
 
@@ -1265,7 +1265,7 @@ def test_invalid_per_sample_stride(device):
         return fn.experimental.decoders.video(data, device=device, stride=stride)
 
     pipe = pipeline()
-    with assert_raises(RuntimeError, glob="*stride must be greater than 0, got 0 for sample #1*"):
+    with assert_raises(RuntimeError, glob="stride must be greater than 0, got 0 for sample #1"):
         pipe.run()
 
 
