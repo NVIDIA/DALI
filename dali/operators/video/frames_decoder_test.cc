@@ -2739,6 +2739,24 @@ TEST(VideoUtilsGetVideoFilesTest, MalformedStartOrEndIsRejectedOnRequest) {
   }
   write_list("video.mp4 0 x 10\n");
   EXPECT_THROW(GetVideoFiles("", {}, false, {}, path, false, true), std::invalid_argument);
+  // A value is a whole token: a number followed by other characters is not a number either
+  for (const char *end : {"15oops", "-", "1e", "nan"}) {
+    write_list((std::string("video.mp4 0 5 ") + end + "\n").c_str());
+    try {
+      GetVideoFiles("", {}, false, {}, path, false, true);
+      FAIL() << "expected an error for the end " << end;
+    } catch (const std::invalid_argument &e) {
+      EXPECT_NE(std::string(e.what()).find(std::string("The end \"") + end + "\""),
+                std::string::npos) << e.what();
+    }
+  }
+  write_list("video.mp4 0 5x 10\n");
+  try {
+    GetVideoFiles("", {}, false, {}, path, false, true);
+    FAIL() << "expected an error";
+  } catch (const std::invalid_argument &e) {
+    EXPECT_NE(std::string(e.what()).find("The start \"5x\""), std::string::npos) << e.what();
+  }
   // Without reject_malformed, it is read as 0, as the legacy reader does
   write_list("video.mp4 0 5 typo\n");
   files = GetVideoFiles("", {}, false, {}, path);
