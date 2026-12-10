@@ -25,8 +25,8 @@ namespace dali {
 
 template <typename Out, VideoColorSpaceConversionType conversion_type, bool normalized_range = false>
 __global__ static void ConvertVideoColorSpaceKernel(
-    Out *out, int out_pitch, const uint8_t *yuv, int yuv_pitch, int height, int width,
-    int surface_height) {
+    Out *out, int out_pitch, const uint8_t *yuv, const uint8_t *chroma, int yuv_pitch, int height,
+    int width) {
     int halfx = (threadIdx.x + blockIdx.x * blockDim.x);
     int halfy = (threadIdx.y + blockIdx.y * blockDim.y);
     int x = 2 * halfx;
@@ -37,8 +37,6 @@ __global__ static void ConvertVideoColorSpaceKernel(
 
     kernels::Surface2D<const uint8_t> Y_surf, UV_surf;
     kernels::Surface2D<Out> output;
-    // The chroma plane follows the luma plane of the surface, padded to an even number of rows
-    const uint8_t *chroma = yuv + align_up(surface_height, 2) * yuv_pitch;
 
     Y_surf  = { yuv,    width,     height,     1, 1, yuv_pitch, 1 };
     UV_surf = { chroma, div_ceil(width, 2), div_ceil(height, 2), 2, 2, yuv_pitch, 1 };
@@ -120,6 +118,8 @@ void ConvertVideoColorSpaceImpl(Out *out, int out_pitch, const uint8_t *yuv, int
                                 int surface_height) {
     if (surface_height <= 0)
       surface_height = height;
+    // The chroma plane follows the luma plane of the surface, padded to an even number of rows
+    const uint8_t *chroma = yuv + align_up(surface_height, 2) * yuv_pitch;
     // A thread converts a 2x2 quad, so a block of 32x2 threads covers 64x4 pixels
     auto grid_layout = dim3(div_ceil(width, 64), div_ceil(height, 4));
     auto block_layout = dim3(32, 2);
@@ -133,8 +133,8 @@ void ConvertVideoColorSpaceImpl(Out *out, int out_pitch, const uint8_t *yuv, int
       VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB_BT709,
       VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB_BT709_FULL_RANGE), (
         ConvertVideoColorSpaceKernel<Out, static_conversion_type, static_normalized_range>
-        <<<grid_layout, block_layout, 0, stream>>>(out, out_pitch, yuv, yuv_pitch, height, width,
-                                                    surface_height);
+        <<<grid_layout, block_layout, 0, stream>>>(out, out_pitch, yuv, chroma, yuv_pitch, height,
+                                                    width);
         ), (DALI_FAIL("wrong value")));));
     CUDA_CALL(cudaGetLastError());
 }
