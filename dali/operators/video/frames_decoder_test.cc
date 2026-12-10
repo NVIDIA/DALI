@@ -1347,7 +1347,7 @@ TEST_F(FramesDecoderGpuTest, SameFramesAsMappingAll) {
                            make_string(video_dir, "/mjpeg/mjpeg.avi")}) {
     FramesIndexer indexer(path);
     ASSERT_TRUE(indexer.IsValid()) << path;
-    if (indexer.CanDetermineMjpegPixelFormat() &&
+    if (indexer.ProbeMjpegPixelFormat() &&
         FramesDecoderGpu::IsStreamSupported(indexer.CodecParameters())) {
       paths.push_back(path);
     } else {
@@ -2111,7 +2111,7 @@ TEST_F(FramesDecoderGpuTest, IndexerIsValidForTheSameFilesAsTheDecoder) {
     SCOPED_TRACE(path);
     FramesDecoderGpu decoder(path);
     FramesIndexer indexer(path);
-    bool indexer_valid = indexer.IsValid() && indexer.CanDetermineMjpegPixelFormat() &&
+    bool indexer_valid = indexer.IsValid() && indexer.ProbeMjpegPixelFormat() &&
                          FramesDecoderGpu::IsStreamSupported(indexer.CodecParameters());
     EXPECT_EQ(indexer_valid, decoder.IsValid());
   }
@@ -2284,7 +2284,7 @@ TEST_F(FramesDecoderTest_CpuOnlyTests, IndexerProbesMjpegPixelFormatOnRequest) {
 
   FramesIndexer probed(file.path());
   ASSERT_TRUE(probed.IsValid());
-  ASSERT_TRUE(probed.CanDetermineMjpegPixelFormat());
+  ASSERT_TRUE(probed.ProbeMjpegPixelFormat());
   auto pix_fmt = static_cast<AVPixelFormat>(probed.CodecParameters().format);
   const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(pix_fmt);
   ASSERT_NE(desc, nullptr);
@@ -2406,7 +2406,7 @@ TEST_F(FramesDecoderTest_CpuOnlyTests, IndexerIsValidForTheSameFilesAsTheDecoder
     FramesDecoderCpu decoder(path);
     FramesIndexer indexer(path);
     bool indexer_valid =
-        indexer.IsValid() && FramesDecoderCpu::IsStreamSupported(indexer.CodecParameters());
+        indexer.IsValid() && FramesDecoderCpu::IsCodecSupported(indexer.CodecParameters().codec_id);
     EXPECT_EQ(indexer_valid, decoder.IsValid());
   }
 }

@@ -82,12 +82,7 @@ class DLL_PUBLIC FramesDecoderCpu : public FramesDecoderBase {
    */
   static std::vector<AVCodecID> SupportedCodecs();
 
-  /// IsCodecSupported (the pixel format doesn't matter on the CPU); warns if not.
-  static bool IsStreamSupported(const AVCodecParameters &params) {
-    return IsCodecSupported(params.codec_id);
-  }
-
-  /// IsStreamSupported's warning text, or ""; doesn't warn.
+  /// UnsupportedCodecReason (the pixel format doesn't matter on the CPU); doesn't warn.
   static std::string UnsupportedStreamReason(AVCodecID codec_id, AVPixelFormat /*pix_fmt*/) {
     return UnsupportedCodecReason(codec_id);
   }

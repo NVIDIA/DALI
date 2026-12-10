@@ -696,7 +696,7 @@ class DLL_PUBLIC FramesDecoderBase {
    * After a probe that succeeds, the pixel format can still be unknown (FFmpeg only warns then),
    * which IsStreamSupported rejects. Requires a selected stream.
    */
-  bool CanDetermineMjpegPixelFormat();
+  bool ProbeMjpegPixelFormat();
 
   AVUniquePtr<AVFormatContext> ctx_;
   AVUniquePtr<AVCodecContext> codec_ctx_;
@@ -811,14 +811,14 @@ class DLL_PUBLIC FramesDecoderBase {
  * It only demuxes the file: it has no codec context, parser or frame buffers, so it is much
  * cheaper to create than a decoder. It is valid for the files whose container has a video stream.
  * Whether a backend can decode the codec of that stream is up to the caller to check, for example
- * with `Decoder::IsStreamSupported(indexer.CodecParameters())`. For the GPU decoder, call
- * `CanDetermineMjpegPixelFormat()` first, as the decoder does.
+ * with `FramesDecoderCpu::IsCodecSupported` or `FramesDecoderGpu::IsStreamSupported`. For the GPU
+ * decoder, call `ProbeMjpegPixelFormat()` first, as the decoder does.
  */
 class DLL_PUBLIC FramesIndexer : public FramesDecoderBase {
  public:
   explicit FramesIndexer(const std::string &filename, DALIImageType image_type = DALI_RGB);
 
-  using FramesDecoderBase::CanDetermineMjpegPixelFormat;
+  using FramesDecoderBase::ProbeMjpegPixelFormat;
 
   /**
    * @brief Codec of the selected video stream. Only valid when IsValid().

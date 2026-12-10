@@ -86,7 +86,7 @@ struct VideoFileIndex {
  * files whose codec is not in `supported_codecs` (made by the decoder's `SupportedCodecs`), which
  * are skipped, as with the decoder. It does not warn about them: the caller does, in the order of
  * the file list. With `probe_pixel_format` (for the GPU decoder), the pixel format of MJPEG
- * streams is probed, as the decoder does (see FramesDecoderBase::CanDetermineMjpegPixelFormat),
+ * streams is probed, as the decoder does (see FramesDecoderBase::ProbeMjpegPixelFormat),
  * and a file whose probe fails is not valid. It does not touch CUDA, so it can run on any thread.
  */
 static VideoFileIndex IndexVideoFile(const std::string &filename, DALIImageType image_type,
@@ -110,7 +110,7 @@ static VideoFileIndex IndexVideoFile(const std::string &filename, DALIImageType 
       LOG_LINE << "Unsupported codec in video file: " << filename << std::endl;
       return result;
     }
-    if (probe_pixel_format && !indexer.CanDetermineMjpegPixelFormat()) {
+    if (probe_pixel_format && !indexer.ProbeMjpegPixelFormat()) {
       result.valid = false;  // as the decoder, whose stream selection fails then
       return result;
     }
@@ -1646,10 +1646,8 @@ read in order and with small batches; with large batches, the gain is smaller. E
 ahead holds one more batch of decoded frames (``batch_size * sequence_length`` frames) in memory.
 
 .. note::
-  For MJPEG streams in 4:2:2 or 4:4:4, the GPU backend subsamples the chroma to 4:2:0 before the
-  color conversion, because the NVDEC decoder outputs 4:2:0. The colors of fine details and sharp
-  edges then differ from those of the CPU backend, which keeps the chroma resolution of the
-  stream: use the CPU backend when that matters.
+  NVDEC converts 4:2:2 and 4:4:4 MJPEG chroma to 4:2:0. Use the CPU backend to preserve the
+  source chroma resolution.
 
 The outputs of the operator are: video, [labels], [frame_num], [timestamps].
 

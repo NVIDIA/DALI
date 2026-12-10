@@ -298,7 +298,7 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   static int NumEngines(int device_id);
 
   /** IsCodecSupported plus, for MJPEG, NVDEC support of the pixel format (call
-   *  CanDetermineMjpegPixelFormat first); warns if not. Needs a current CUDA context. */
+   *  ProbeMjpegPixelFormat first); warns if not. Needs a current CUDA context. */
   static bool IsStreamSupported(const AVCodecParameters &params) {
     return IsStreamSupported(params.codec_id, static_cast<AVPixelFormat>(params.format));
   }
