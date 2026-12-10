@@ -524,8 +524,9 @@ def test_mjpeg_mixed_matches_cpu(pix_fmt, size):
     # pattern, that is a few levels at most
     diff = np.abs(selected.astype(np.int16) - cpu.astype(np.int16))
     if width % 2:
-        # At an odd width, some GPUs resample the chroma of the last columns (DALI-5039), and the
-        # rest differs a little more
+        # At an odd width, the encoder makes the last chroma sample stand out from the pattern, and
+        # the GPU conversion and FFmpeg upsample it differently in the last columns; the rest
+        # differs a little more
         edge, diff = diff[:, :, -8:], diff[:, :, :-8]
         assert edge.mean() < 6, f"last columns: mean {edge.mean():.3f}"
         assert diff.max() <= 10 and diff.mean() < 1, f"max {diff.max()}, mean {diff.mean():.3f}"
