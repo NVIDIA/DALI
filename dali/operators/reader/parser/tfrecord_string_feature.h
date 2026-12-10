@@ -31,8 +31,9 @@ inline void ValidateTFRecordStringFeature(const char *unexpected_kind, int value
                                          ": expected a bytes list, got ", unexpected_kind, "."));
   }
   if (value_count == 0) {
-    throw std::runtime_error(make_string("TFRecord string feature \"", name, "\" in ", source,
-                                         " must contain a bytes value."));
+    throw std::runtime_error(
+        make_string("TFRecord string feature \"", name, "\" in ", source,
+                    ": expected at least one bytes value, got ", value_count, "."));
   }
 }
 

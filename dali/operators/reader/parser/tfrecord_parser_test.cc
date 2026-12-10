@@ -27,8 +27,8 @@ TEST(TFRecordStringFeatureTest, RejectsEmptyBytesList) {
     FAIL() << "Expected an error for an empty bytes list.";
   } catch (const std::runtime_error &error) {
     EXPECT_STREQ(error.what(),
-                 "TFRecord string feature \"image/encoded\" in input.tfrecord "
-                 "must contain a bytes value.");
+                 "TFRecord string feature \"image/encoded\" in input.tfrecord: "
+                 "expected at least one bytes value, got 0.");
   }
 }
 
