@@ -91,8 +91,8 @@ void FramesDecoderCpu::KeepAsLastFrame() {
 
 bool FramesDecoderCpu::RepeatLastFrame(uint8_t *data) {
   // libavcodec is drained, but the frame count (without an index, the one from the container
-  // header) has more frames, e.g. a truncated file, or frames dropped as empty chunks: they repeat
-  // the last decoded one
+  // header) has more frames: the frames past the last picture (e.g. a truncated file, or a
+  // trailing not-coded VOP) repeat the last decoded one
   if (!last_frame_->buf[0]) {
     next_frame_idx_ = -1;
     return false;
@@ -262,6 +262,8 @@ bool FramesDecoderCpu::ReadRegularFrame(uint8_t *data) {
     if (ret == AVERROR_EOF) {
       break;
     }
+    DALI_ENFORCE(ret >= 0,
+                 make_string("Failed to receive frame from decoder: ", av_error_string(ret)));
     KeepAsLastFrame();
 
     LOG_LINE << (copy_to_output ? "Read" : "Skip") << " frame (ReadRegularFrame), index "

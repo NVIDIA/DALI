@@ -1337,8 +1337,9 @@ bool FramesDecoderGpu::ReadNextFrameWithoutIndex(uint8_t *data) {
   // This has to be separate if statement, because condition
   // might have changed in the previous one.
   if (frame_to_return_index == -1) {
-    // The stream is over, but the frame count (the one from the container header) has more frames,
-    // e.g. a truncated file, or frames dropped as empty chunks: they repeat the last frame
+    // The stream is over, but the frame count (the one from the container header) has more frames:
+    // the frames past the last picture (e.g. a truncated file, or a trailing not-coded VOP) repeat
+    // the last frame
     RepeatLastFrame(current_copy_to_output_ ? current_frame_output_ : nullptr);
     next_frame_idx_ = next_frame_idx_ + 1 < NumFrames() ? next_frame_idx_ + 1 : -1;
     return true;
