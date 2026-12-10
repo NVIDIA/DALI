@@ -2511,15 +2511,16 @@ _ts_clock = 90000
 _ts_wrap_source = os.path.join(get_dali_extra_path(), "db", "video", "cfr", "test_1.mp4")
 
 
-def make_wrapping_ts(path, first_dts, source=_ts_wrap_source, format="mpegts", clock=_ts_clock):
+def make_wrapping_ts(first_dts, source=_ts_wrap_source, format="mpegts", clock=_ts_clock):
     """Remuxes `source` (a path or a file object) into an MPEG-TS whose first dts is `first_dts`
-    (in 1/`clock` s).
+    (in 1/`clock` s), and returns it.
 
     The muxer writes the timestamps modulo 2^33, so that they wrap around once they reach 2^33.
     `format` and `clock` select another container with timestamps that wrap, e.g. ASF: 32 bits,
     in ms.
     """
-    with av.open(source) as src, av.open(path, "w", format=format) as out:
+    encoded = io.BytesIO()
+    with av.open(source) as src, av.open(encoded, "w", format=format) as out:
         in_stream = src.streams.video[0]
         time_base = in_stream.time_base
         packets = [p for p in src.demux(in_stream) if p.size and p.dts is not None]
@@ -2538,31 +2539,7 @@ def make_wrapping_ts(path, first_dts, source=_ts_wrap_source, format="mpegts", c
                 packet.duration = int(round(p.duration * time_base * clock))
             packet.is_keyframe = p.is_keyframe
             out.mux(packet)
-
-
-@contextlib.contextmanager
-def wrapping_ts(first_dts, suffix=".ts", **kwargs):
-    handle, path = tempfile.mkstemp(suffix=suffix)
-    os.close(handle)
-    try:
-        make_wrapping_ts(path, first_dts, **kwargs)
-        yield path
-    finally:
-        os.remove(path)
-
-
-def pyav_frames_and_times(path):
-    """The frames of the file in display order, and their pts in seconds, as PyAV demuxes them"""
-    with av.open(path) as container:
-        frames = list(container.decode(video=0))
-    return (
-        np.stack([f.to_ndarray(format="rgb24") for f in frames]),
-        [float(f.pts * f.time_base) for f in frames],
-    )
-
-
-def as_array(output):
-    return np.array(output.as_cpu() if hasattr(output, "as_cpu") else output)
+    return encoded.getvalue()
 
 
 def assert_frames_match(output, reference, what):
@@ -2571,54 +2548,59 @@ def assert_frames_match(output, reference, what):
     assert diff.max() < 2.0, f"{what}: mean abs diff per frame {np.round(diff, 1)}"
 
 
+def decode_frames_gpu(path, frames):
+    @pipeline_def(batch_size=1, num_threads=2, device_id=0)
+    def pipe():
+        data = fn.external_source(
+            source=lambda: [np.fromfile(path, dtype=np.uint8)], dtype=types.UINT8
+        )
+        return fn.decoders.video(data, device="mixed", frames=frames)
+
+    return np.array(pipe().run()[0].as_cpu()[0])
+
+
 # The first dts, and the number of frames shown before the wrap (with negative timestamps)
 ts_wrap_cases = [
     (_ts_wrap - 36000, 22),  # 0.4 s before the wrap: the wrap is in the middle of the clip
     (_ts_wrap - 90000, 50),  # 1 s before the wrap: the whole clip is before it
     (_ts_wrap - 18001, 11),  # frame 10 has the timestamp -1
-    (_ts_wrap - 100 * _ts_clock, 0),  # control: 100 s before, the clip ends before the wrap
 ]
 
 
-@cartesian_params(ts_wrap_cases, tuple(GpuVideoOp))
-def test_ts_starting_before_timestamp_wrap(case, op):
+@params(*ts_wrap_cases, (_ts_wrap - 100 * _ts_clock, 0))  # control: ends 100 s before the wrap
+def test_ts_starting_before_timestamp_wrap(first_dts, num_negative):
     """An MPEG-TS that starts less than 60 s before its timestamps wrap around: the demuxer gives
-    the frames before the wrap negative timestamps. They are not hidden (DALI-5091)."""
+    the frames before the wrap negative timestamps. They are not hidden (DALI-5091), with every
+    GPU operator, and frames picked across the wrap are found by seeking."""
     skip_if_m60()
-    first_dts, num_negative = case
-    with wrapping_ts(first_dts) as path:
-        reference, times = pyav_frames_and_times(path)
-        assert sum(t < 0 for t in times) == num_negative, times
-        output = read_video_gpu(path, len(reference), op)
-        assert_frames_match(output, reference, f"{op}, first dts {first_dts}")
+    path = write_video(make_wrapping_ts(first_dts), ".ts")
+    try:
+        with av.open(path) as container:
+            assert sum(f.pts < 0 for f in container.decode(video=0)) == num_negative
+        reference = decode_with_pyav(path)
+        for op in GpuVideoOp:
+            output = read_video_gpu(path, len(reference), op)
+            assert_frames_match(output, reference, f"{op}, first dts {first_dts}")
+        frames = [2, 10, 11, 21, 22, 23, 24, 37, 49]
+        output = decode_frames_gpu(path, frames)
+        assert_frames_match(output, reference[frames], f"first dts {first_dts}, frames {frames}")
+    finally:
+        os.remove(path)
 
 
 @params(*ts_wrap_cases)
-def test_ts_starting_before_timestamp_wrap_frame_indices(first_dts, num_negative):
-    """Frames picked across the wrap: the decoder seeks to the keyframes before them"""
-    skip_if_m60()
-    frames = [2, 10, 11, 21, 22, 23, 24, 37, 49]
-    with wrapping_ts(first_dts) as path:
-        reference, _ = pyav_frames_and_times(path)
-
-        @pipeline_def(batch_size=1, num_threads=2, device_id=0)
-        def pipe():
-            data = fn.external_source(
-                source=lambda: [np.fromfile(path, dtype=np.uint8)], dtype=types.UINT8
-            )
-            return fn.decoders.video(data, device="mixed", frames=frames)
-
-        output = np.array(pipe().run()[0].as_cpu()[0])
-        assert_frames_match(output, reference[frames], f"first dts {first_dts}")
-
-
-@params(*ts_wrap_cases)
-def test_ts_starting_before_timestamp_wrap_reader_sequences(first_dts, num_negative):
-    """Reader sequences across the wrap, with their timestamps (relative to the first frame)"""
+def test_ts_starting_before_timestamp_wrap_reader_ranges(first_dts, num_negative):
+    """Reader sequences across the wrap, with their timestamps, and a file_list range in seconds:
+    both relative to the first frame"""
     skip_if_m60()
     sequence_length, step = 4, 7
-    with wrapping_ts(first_dts) as path:
-        reference, times = pyav_frames_and_times(path)
+    first, end = 10, 34  # the file_list range [first, end): the wrap is in it in the first case
+    path = write_video(make_wrapping_ts(first_dts), ".ts")
+    try:
+        reference = decode_with_pyav(path)
+        with av.open(path) as container:
+            times = [float(f.pts * f.time_base) for f in container.decode(video=0)]
+            times = [t - times[0] for t in times]
 
         @pipeline_def(batch_size=1, num_threads=2, device_id=0)
         def pipe():
@@ -2640,59 +2622,43 @@ def test_ts_starting_before_timestamp_wrap_reader_sequences(first_dts, num_negat
         starts = []
         for _ in range(num_samples):
             video, frame_num, timestamps = p.run()
-            start = int(as_array(frame_num[0]).flatten()[0])
+            start = int(np.array(frame_num[0].as_cpu()).flatten()[0])
             starts.append(start)
             frames = range(start, start + sequence_length)
             what = f"first dts {first_dts}, frames {list(frames)}"
-            assert_frames_match(as_array(video[0]), reference[frames], what)
-            expected_times = [times[i] - times[0] for i in frames]
-            np.testing.assert_allclose(as_array(timestamps[0]), expected_times, atol=1e-6)
+            assert_frames_match(np.array(video[0].as_cpu()), reference[frames], what)
+            expected_times = [times[i] for i in frames]
+            np.testing.assert_allclose(np.array(timestamps[0].as_cpu()), expected_times, atol=1e-6)
         assert sorted(starts) == list(range(0, num_samples * step, step)), starts
 
+        with tempfile.NamedTemporaryFile("w", suffix=".txt") as lst:
+            lst.write(f"{path} 0 {times[first]!r} {times[end]!r}\n")
+            lst.flush()
 
-@params(*ts_wrap_cases)
-def test_ts_starting_before_timestamp_wrap_file_list_timestamps(first_dts, num_negative):
-    """A file_list range in seconds is relative to the first frame, also when the timestamps wrap"""
-    skip_if_m60()
-    first, end = 10, 34  # [first, end): the wrap is in the range in the first case
-    with wrapping_ts(first_dts) as path, tempfile.NamedTemporaryFile("w", suffix=".txt") as lst:
-        reference, times = pyav_frames_and_times(path)
-        lst.write(f"{path} 0 {times[first] - times[0]!r} {times[end] - times[0]!r}\n")
-        lst.flush()
+            @pipeline_def(batch_size=1, num_threads=2, device_id=0)
+            def file_list_pipe():
+                video, _, frame_num = fn.experimental.readers.video(
+                    file_list=lst.name,
+                    file_list_format="timestamps",
+                    device="gpu",
+                    sequence_length=end - first,
+                    enable_frame_num=True,
+                )
+                return video, frame_num
 
-        @pipeline_def(batch_size=1, num_threads=2, device_id=0)
-        def pipe():
-            video, _, frame_num = fn.experimental.readers.video(
-                file_list=lst.name,
-                file_list_format="timestamps",
-                device="gpu",
-                sequence_length=end - first,
-                enable_frame_num=True,
-            )
-            return video, frame_num
-
-        video, frame_num = pipe().run()
-        assert int(as_array(frame_num[0]).flatten()[0]) == first
-        what = f"first dts {first_dts}, times {times[first]} to {times[end]}"
-        assert_frames_match(as_array(video[0]), reference[first:end], what)
+            video, frame_num = file_list_pipe().run()
+            assert int(np.array(frame_num[0].as_cpu()).flatten()[0]) == first
+            what = f"first dts {first_dts}, file_list times {times[first]} to {times[end]}"
+            assert_frames_match(np.array(video[0].as_cpu()), reference[first:end], what)
+    finally:
+        os.remove(path)
 
 
-# ASF timestamps are 32-bit, in ms: CPU-decodable VP8/VP9 clips that start 1 s before the wrap
-_asf_wrap = 2**32
-_asf_clock = 1000
-
-
-def wrapping_asf(codec):
-    """A moving gradient, 48 frames at 24 fps with a keyframe every 4, in ASF: the first 24 frames
-    are before the wrap"""
+def write_wrapping_asf(codec):
+    """A moving gradient, 48 frames at 24 fps with a keyframe every 4, in ASF (32-bit timestamps,
+    in ms), that starts 1 s before the wrap: the first 24 frames are before it"""
     encoded = io.BytesIO(make_video(320, 240, codec, num_frames=48, container_format="webm"))
-    return wrapping_ts(
-        _asf_wrap - _asf_clock,
-        suffix=".asf",
-        source=encoded,
-        format="asf",
-        clock=_asf_clock,
-    )
+    return write_video(make_wrapping_ts(2**32 - 1000, encoded, "asf", 1000), ".asf")
 
 
 @params(("decoder", "cpu"), ("decoder", "mixed"), ("reader", "cpu"), ("reader", "gpu"))
@@ -2700,9 +2666,12 @@ def test_asf_starting_before_timestamp_wrap(op, device):
     """The frames of an ASF before its timestamps wrap have negative timestamps (DALI-5091),
     decoded on the CPU too"""
     skip_if_m60()
-    with wrapping_asf("libvpx-vp9") as path:
-        reference, times = pyav_frames_and_times(path)
+    path = write_wrapping_asf("libvpx-vp9")
+    try:
+        with av.open(path) as container:
+            times = [f.pts for f in container.decode(video=0)]
         assert len(times) == 48 and sum(t < 0 for t in times) == 24, times
+        reference = decode_with_pyav(path)
 
         @pipeline_def(batch_size=1, num_threads=2, device_id=0)
         def pipe():
@@ -2715,8 +2684,11 @@ def test_asf_starting_before_timestamp_wrap(op, device):
                 filenames=[path], sequence_length=len(reference), device=device
             )
 
-        output = as_array(pipe().run()[0][0])
+        output = pipe().run()[0]
+        output = np.array(output.as_cpu()[0] if device != "cpu" else output[0])
         assert_frames_match(output, reference, f"{op} on {device}")
+    finally:
+        os.remove(path)
 
 
 @params("libvpx", "libvpx-vp9")
@@ -2724,17 +2696,10 @@ def test_asf_starting_before_timestamp_wrap_frame_indices(codec):
     """Frames picked on both sides of the wrap of an ASF: the decoder seeks to them"""
     skip_if_m60()
     # Not on the CPU: after a seek in an ASF it returns wrong frames, also without a wrap
-    device = "mixed"
-    with wrapping_asf(codec) as path:
-        reference, _ = pyav_frames_and_times(path)
+    path = write_wrapping_asf(codec)
+    try:
         frames = [29, 3, 23, 24, 47, 1, 22]  # the first frame after the wrap is 24
-
-        @pipeline_def(batch_size=1, num_threads=2, device_id=0)
-        def pipe():
-            data = fn.external_source(
-                source=lambda: [np.fromfile(path, dtype=np.uint8)], dtype=types.UINT8
-            )
-            return fn.decoders.video(data, device=device, frames=frames)
-
-        output = as_array(pipe().run()[0][0])
-        assert_frames_match(output, reference[frames], f"{codec} on {device}, frames {frames}")
+        output = decode_frames_gpu(path, frames)
+        assert_frames_match(output, decode_with_pyav(path)[frames], f"{codec}, frames {frames}")
+    finally:
+        os.remove(path)
