@@ -61,7 +61,7 @@ void CopySamplewiseImpl(DstBatch<DstBackend> &dst, const SrcBatch<SrcBackend> &s
       dsts.data(), dst_dev_id,
       srcs.data(), src_dev_id,
       sizes.data(), num_samples,
-      order.stream(), use_copy_kernel);
+      order, use_copy_kernel);
 }
 
 
@@ -92,7 +92,7 @@ void CopySamplewiseImpl(DstBatch<DstBackend> &dst,
       dsts.data(), dst_dev_id,
       src, src_dev_id,
       sizes.data(), num_samples,
-      order.stream(), use_copy_kernel);
+      order, use_copy_kernel);
 }
 
 
@@ -123,7 +123,7 @@ void CopySamplewiseImpl(void *dst, std::optional<int> dst_dev_id,
       dst, dst_dev_id,
       srcs.data(), src_dev_id,
       sizes.data(), num_samples,
-      order.stream(), use_copy_kernel);
+      order, use_copy_kernel);
 }
 
 /**
@@ -146,7 +146,7 @@ void CopyImpl(DstBatch<DstBackend> &dst, const SrcBatch<SrcBackend> &src, const 
       dst_dev_id,
       contiguous_raw_data(src),
       src_dev_id,
-      dst.shape().num_elements(), copy_order.stream(),
+      dst.shape().num_elements(), copy_order,
       use_copy_kernel);
   } else if (dst.IsContiguous() && !src.IsContiguous()) {
     copy_impl::CopySamplewiseImpl<DstBackend, SrcBackend>(

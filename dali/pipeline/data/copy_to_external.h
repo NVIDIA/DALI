@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -60,7 +60,7 @@ inline void CopyToExternalImpl(void* dst,
     src_device_id = src.device_id();
   type_info.template Copy<DstBackend, SrcBackend>(
       dst, dst_device_id, src.raw_data(), src_device_id,
-      src.size(), order.stream(), use_copy_kernel);
+      src.size(), order, use_copy_kernel);
 }
 
 template <typename DstBackend, typename SrcBackend>
@@ -88,7 +88,7 @@ inline void CopyToExternalImpl(void* dst,
     type_info.template Copy<DstBackend, SrcBackend>(
         dst, dst_device_id,
         contiguous_raw_data(src), src_device_id,
-        src._num_elements(), order.stream(), use_copy_kernel);
+        src._num_elements(), order, use_copy_kernel);
   } else {
     const auto &src_shape = src.shape();
     BatchVector<const void *> from;
@@ -103,7 +103,7 @@ inline void CopyToExternalImpl(void* dst,
 
     type_info.template Copy<DstBackend, SrcBackend>(
       dst, dst_device_id, from.data(), src_device_id, sizes.data(),
-      num_samples, order.stream(), use_copy_kernel);
+      num_samples, order, use_copy_kernel);
   }
 }
 
@@ -139,7 +139,7 @@ inline void CopyToExternalImpl(void** dsts,
   if (src.IsContiguous() && samples_to_copy == num_samples) {
     type_info.template Copy<DstBackend, SrcBackend>(
         dsts, dst_device_id, contiguous_raw_data(src), src_device_id, sizes.data(),
-        num_samples, order.stream(), use_copy_kernel);
+        num_samples, order, use_copy_kernel);
 
   } else {
     BatchVector<const void *> from;
@@ -157,7 +157,7 @@ inline void CopyToExternalImpl(void** dsts,
           to.data(), dst_device_id,
           from.data(), src_device_id,
           sizes.data(), samples_to_copy,
-          order.stream(), use_copy_kernel);
+          order, use_copy_kernel);
   }
 }
 
