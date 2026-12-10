@@ -2,6 +2,7 @@
 import argparse
 import sys
 import sysconfig
+import warnings
 
 # use packaging from PIP as it is always present on system we are testing on
 from pip._vendor.packaging.version import parse
@@ -814,7 +815,13 @@ def cal_num_of_configs(packages, cuda_version):
     ret = 1
     for pckg in all_packages:
         if pckg.key in packages:
-            ret *= pckg.get_num_of_version(cuda_version)
+            num = pckg.get_num_of_version(cuda_version)
+            if not num:
+                python = PYTHON_VERSION + ("t" if FREE_THREADED_BUILD else "")
+                warnings.warn(
+                    f"Skipping: no version of {pckg.key} for Python {python}, CUDA {cuda_version}"
+                )
+            ret *= num
     return ret
 
 
