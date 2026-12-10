@@ -33,13 +33,19 @@ enum VideoColorSpaceConversionType {
     VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB_BT709_FULL_RANGE,
 };
 
+/**
+ * Converts `height` x `width` pixels of an NV12 surface, from its top-left corner. The chroma plane
+ * starts after the `surface_height` rows of luma, rounded up to even; 0 means `height`.
+ */
 DLL_PUBLIC void ConvertVideoColorSpace(uint8_t *out, int out_pitch, const uint8_t* yuv, int yuv_pitch, int height, int width,
                                        VideoColorSpaceConversionType conversion_type,
-                                       bool normalized_range, cudaStream_t stream);
+                                       bool normalized_range, cudaStream_t stream,
+                                       int surface_height = 0);
 
 DLL_PUBLIC void ConvertVideoColorSpace(float *out, int out_pitch, const uint8_t* yuv, int yuv_pitch, int height, int width,
                                        VideoColorSpaceConversionType conversion_type,
-                                       bool normalized_range, cudaStream_t stream);
+                                       bool normalized_range, cudaStream_t stream,
+                                       int surface_height = 0);
 
 }  // namespace dali
 

@@ -658,18 +658,6 @@ bool IsSamePacket(const AVPacket *a, const AVPacket *b) {
 }  // namespace
 
 void FramesDecoderGpu::InitGpuDecoder(CUVIDEOFORMAT *video_format) {
-  // NVDEC's VP8 parser rounds odd sizes down to even, but the output and the color conversion
-  // use the container's size, so take it back.
-  if (video_format->codec == cudaVideoCodec_VP8) {
-    auto &area = video_format->display_area;
-    if (area.left == 0 && area.top == 0 && area.right == align_down(Width(), 2) &&
-        area.bottom == align_down(Height(), 2) &&
-        Width() <= static_cast<int>(video_format->coded_width) &&
-        Height() <= static_cast<int>(video_format->coded_height)) {
-      area.right = Width();
-      area.bottom = Height();
-    }
-  }
   // The parser calls this again when the format of the stream changes, so this is checked for
   // every format, also when the decoder already exists.
   int area_width = video_format->display_area.right - video_format->display_area.left;
@@ -699,6 +687,18 @@ void FramesDecoderGpu::InitGpuDecoder(CUVIDEOFORMAT *video_format) {
     }
     CUVIDEOFORMAT format = *video_format;
     format.min_num_decode_surfaces = NumDecodeSurfaces(*video_format);
+    // NVDEC resamples the picture to an odd target size (cuviddec.h asks for even ones), and the
+    // VP8 parser reports odd sizes rounded down, with a coded size that can be a macroblock short.
+    // For odd sizes, the whole coded surface is decoded instead, and the conversion crops it.
+    surface_height_ = 0;
+    const auto &area = video_format->display_area;
+    if ((Width() % 2 || Height() % 2) && area.left == 0 && area.top == 0) {
+      format.coded_width = std::max<unsigned>(format.coded_width, align_up(Width(), 16));
+      format.coded_height = std::max<unsigned>(format.coded_height, align_up(Height(), 16));
+      format.display_area.right = format.coded_width;
+      format.display_area.bottom = format.coded_height;
+      surface_height_ = format.coded_height;
+    }
     nvdecode_state_->decoder = frame_dec_gpu_impl::NVDECCache::GetDecoderFromCache(&format);
   }
 }
@@ -1072,7 +1072,8 @@ int FramesDecoderGpu::HandlePictureDisplay(CUVIDPARSERDISPINFO *picture_display_
       Width(),
       conversion_type_,
       false,  // normalized_range_,
-      stream_);
+      stream_,
+      surface_height_);
   ), DALI_FAIL(make_string("Unsupported type: ", dtype_)));
 
   if (keep_as_last_frame)

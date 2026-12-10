@@ -404,8 +404,13 @@ def test_video_left_top_crop(crop_options):
     # NVDEC decodes VP9 from 128x128 on
     ("libvpx-vp9", "webm", 161, 129),
     ("mpeg4", "avi", 65, 37),
-    # NVDEC's VP8 parser reports these heights rounded down to even
+    # NVDEC resamples to an odd size unless the size rounded down to even is a multiple of 4
+    ("mpeg4", "avi", 63, 35),
+    # NVDEC's VP8 parser reports odd sizes rounded down to even; 65x37 has a coded size a
+    # macroblock short
     ("libvpx", "webm", 64, 37),
+    ("libvpx", "webm", 63, 36),
+    ("libvpx", "webm", 65, 37),
 )
 def test_video_odd_size(codec, container_format, width, height):
     """Odd widths and heights get the right colors; an extra column written past the row would
