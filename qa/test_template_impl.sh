@@ -198,6 +198,9 @@ done
 # store the original LD_LIBRARY_PATH
 OLD_LD_LIBRARY_PATH=$LD_LIBRARY_PATH
 
+# CI fails a job in which every script recorded -1 (nothing to run)
+echo "$last_config_index" >> /tmp/dali_qa_last_config_index
+
 for i in `seq 0 $last_config_index`;
 do
     echo "Test run $i"
