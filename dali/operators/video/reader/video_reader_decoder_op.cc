@@ -1906,7 +1906,9 @@ numbers.)code", nullptr)
     .DeprecateArg("file_list_include_preceding_frame", "2.6", false,
         R"code(Use `file_list_rounding` instead: ``file_list_include_preceding_frame=True`` is
 ``file_list_rounding='start_down_end_up'``, and ``False`` is ``'start_up_end_down'``. Leaving both
-out gives the default of `file_list_rounding`, ``'start_down_end_up'``.)code")
+out gives the default of `file_list_rounding`, ``'start_down_end_up'``. This holds up to float
+precision: the legacy ``readers.video`` rounds single-precision times, so there a time exactly on a
+frame can select one frame more or less.)code")
     .AddOptionalArg("skip_vfr_check", R"code(Skips the check for variable frame rate videos.)code",
                     false)
     .DeprecateArg("skip_vfr_check", "2.6", true,
