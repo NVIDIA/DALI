@@ -26,7 +26,7 @@ std::vector<VideoFileMeta> GetVideoFiles(const std::string& file_root,
                                          const std::vector<std::string>& filenames, bool use_labels,
                                          const std::vector<int>& labels,
                                          const std::string& file_list,
-                                         bool skip_equal_start_end) {
+                                         bool skip_equal_start_end, bool reject_malformed) {
   std::vector<VideoFileMeta> file_info;
 
   if (!file_root.empty()) {
@@ -66,6 +66,17 @@ std::vector<VideoFileMeta> GetVideoFiles(const std::string& file_root,
         continue;
       DALI_ENFORCE(label >= 0, "Label value should be >= 0 in file_list at line number: " +
                                    to_string(line_num) + ", filename: " + video_file);
+      // A failed read at the end of the line is an omitted value; elsewhere, it is not a number
+      auto check_number = [&](const char *what) {
+        if (!reject_malformed || file_line.eof())
+          return;
+        file_line.clear();
+        string token;
+        file_line >> token;
+        throw std::invalid_argument("The " + string(what) + " \"" + token + "\" in file_list at " +
+                                    "line number " + to_string(line_num) + " is not a number, " +
+                                    "filename: " + video_file);
+      };
       if (file_line >> start) {
         if (file_line >> end) {
           if (skip_equal_start_end && start == end) {
@@ -75,7 +86,11 @@ std::vector<VideoFileMeta> GetVideoFiles(const std::string& file_root,
                 to_string(line_num) + ", filename: " + video_file);
             continue;
           }
+        } else {
+          check_number("end");
         }
+      } else {
+        check_number("start");
       }
       file_info.push_back(VideoFileMeta{video_file, label, start, end});
     }

@@ -348,10 +348,12 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
 
     // An entry whose start equals its end is skipped while parsing, as in the legacy reader,
     // unless file_list_include_end is set (which the legacy reader doesn't have): then it is
-    // resolved like any other range (see PrepareMetadataImpl).
+    // resolved like any other range (see PrepareMetadataImpl). A start or end that is not a
+    // number is an error: read as 0, an end would mean the end of the video.
     bool include_end = spec.GetArgument<bool>("file_list_include_end");
     video_files_info_ = GetVideoFiles(file_root_, filenames_, has_labels, labels_, file_list_,
-                                      /*skip_equal_start_end=*/!include_end);
+                                      /*skip_equal_start_end=*/!include_end,
+                                      /*reject_malformed=*/true);
     DALI_ENFORCE(!video_files_info_.empty(), "No files were read.");
 
     file_list_opts_ = GetFileListOptions(spec);

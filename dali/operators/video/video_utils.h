@@ -99,11 +99,14 @@ inline int64_t SecondsToTimestamp(AVRational timebase, double seconds, bool roun
  *
  * @param skip_equal_start_end If true, the `file_list` entries whose start equals their end are
  *        skipped (with a warning) while the list is parsed, as the legacy `readers.video` does.
+ * @param reject_malformed If true, a start or end of a `file_list` entry that is given but is not
+ *        a number is an error (std::invalid_argument). Otherwise it is read as 0, as the legacy
+ *        `readers.video` does. An omitted start or end is 0 either way.
  */
 DLL_PUBLIC std::vector<VideoFileMeta> GetVideoFiles(
     const std::string& file_root, const std::vector<std::string>& filenames, bool use_labels,
     const std::vector<int>& labels, const std::string& file_list,
-    bool skip_equal_start_end = true);
+    bool skip_equal_start_end = true, bool reject_malformed = false);
 
 enum class FrameNumPolicy {
   None,      // no frame number output
