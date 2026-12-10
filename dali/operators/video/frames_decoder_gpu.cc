@@ -1152,9 +1152,9 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   current_copy_to_output_ = copy_to_output;
   current_frame_output_ = data;
   // Nothing returned for this frame yet: the read may reach the end of the stream before it sends
-  // a packet (which resets it), e.g. for a frame without a picture after the last one
-  if (labels_from_parser_)
-    frame_returned_ = false;
+  // a packet (which resets it), e.g. for a frame without a picture after the last one, or after a
+  // frame that came while the decoder was flushed
+  frame_returned_ = false;
 
   while (next_frame_idx_ < NumFrames()) {
     int ret = av_read_frame(ctx_, packet_);
