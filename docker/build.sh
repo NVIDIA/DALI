@@ -50,7 +50,7 @@ if [[ "$CUDA_VERSION" != .* ]]
 then
   if [[ " ${cuda_versions[*]//./} " != *" $CUDA_VER "* ]]
   then
-      echo "Unsupported CUDA_VERSION=$CUDA_VERSION. Accepted versions: ${cuda_versions[*]}"
+      echo "Unsupported CUDA_VERSION=$CUDA_VERSION. Accepted versions: ${cuda_versions[*]}."
       exit 1
   fi
 else
