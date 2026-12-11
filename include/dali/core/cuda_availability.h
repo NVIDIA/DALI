@@ -40,7 +40,8 @@ DLL_PUBLIC void DisableCUDA(std::string_view reason);
 /**
  * @brief Returns why DALI can't use CUDA in this process or nullptr if it can.
  *
- * The first call checks whether CUDA can be used.
+ * The first call in each process, forked ones included, checks whether CUDA can be used.
+ * Throws CUDAError on unexpected errors. The string lives as long as the process.
  */
 DLL_PUBLIC const char *CUDAUnavailableReason();
 
