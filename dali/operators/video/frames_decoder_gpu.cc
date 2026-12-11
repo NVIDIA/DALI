@@ -687,6 +687,20 @@ void FramesDecoderGpu::InitGpuDecoder(CUVIDEOFORMAT *video_format) {
     }
     CUVIDEOFORMAT format = *video_format;
     format.min_num_decode_surfaces = NumDecodeSurfaces(*video_format);
+    // NVDEC resamples the picture to an odd target size (cuviddec.h asks for even ones), and the
+    // VP8 parser reports odd sizes rounded down, with a coded size that can be a macroblock short.
+    // For odd sizes, the whole coded surface is decoded instead, and the conversion crops it. The
+    // size of the picture in the stream is checked too: it can be odd where the container's isn't.
+    surface_height_ = 0;
+    const auto &area = video_format->display_area;
+    bool odd_size = Width() % 2 || Height() % 2 || area_width % 2 || area_height % 2;
+    if (odd_size && area.left == 0 && area.top == 0) {
+      format.coded_width = std::max<unsigned>(format.coded_width, align_up(Width(), 16));
+      format.coded_height = std::max<unsigned>(format.coded_height, align_up(Height(), 16));
+      format.display_area.right = format.coded_width;
+      format.display_area.bottom = format.coded_height;
+      surface_height_ = format.coded_height;
+    }
     nvdecode_state_->decoder = frame_dec_gpu_impl::NVDECCache::GetDecoderFromCache(&format);
   }
 }
@@ -1060,7 +1074,8 @@ int FramesDecoderGpu::HandlePictureDisplay(CUVIDPARSERDISPINFO *picture_display_
       Width(),
       conversion_type_,
       false,  // normalized_range_,
-      stream_);
+      stream_,
+      surface_height_);
   ), DALI_FAIL(make_string("Unsupported type: ", dtype_)));
 
   if (keep_as_last_frame)

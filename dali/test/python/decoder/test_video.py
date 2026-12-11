@@ -400,6 +400,45 @@ def test_video_left_top_crop(crop_options):
         os.remove(path)
 
 
+@params(
+    # NVDEC decodes VP9 from 128x128 on
+    ("libvpx-vp9", "webm", 161, 129),
+    ("mpeg4", "avi", 65, 37),
+    # NVDEC resamples to an odd size unless the size rounded down to even is a multiple of 4
+    ("mpeg4", "avi", 63, 35),
+    # NVDEC's VP8 parser reports odd sizes rounded down to even; 65x37 has a coded size a
+    # macroblock short
+    ("libvpx", "webm", 64, 37),
+    ("libvpx", "webm", 63, 36),
+    ("libvpx", "webm", 65, 37),
+)
+def test_video_odd_size(codec, container_format, width, height):
+    """Odd widths and heights get the right colors; an extra column written past the row would
+    show in the first column of the next row."""
+    skip_if_m60()
+    data = make_video(width, height, codec, container_format=container_format)
+    path = write_video(data, "." + container_format)
+    try:
+        reference = decode_with_pyav(path).astype(int)
+        assert reference.shape[1:] == (height, width, 3), reference.shape
+        for op in (GpuVideoOp.READER, GpuVideoOp.DECODER):
+            output = read_video_gpu(path, len(reference), op).astype(int)
+            assert output.shape == reference.shape, (op, output.shape)
+            diff = np.abs(output - reference)
+            # At an odd width, the GPU conversion and FFmpeg upsample the last chroma samples
+            # differently, so the last column is checked separately, more loosely
+            regions = {
+                "all": (diff[:, :, :-1].mean(), 4),
+                "last row": (diff[:, -1, :-1].mean(), 5),
+                "first column": (diff[:, :, 0].mean(), 5),
+                "last column": (diff[:, :, -1].mean(), 15),
+            }
+            for region, (error, bound) in regions.items():
+                assert error < bound, f"{op}: {region} differs by {error:.2f} on average"
+    finally:
+        os.remove(path)
+
+
 def assert_unsupported_cpu_codec(run_pipeline):
     with check_output_pattern(unsupported_cpu_codec_error):
         with assert_raises(RuntimeError):
