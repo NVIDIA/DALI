@@ -23,7 +23,7 @@ import tempfile
 import numpy as np
 from test_utils import compare_pipelines, get_dali_extra_path
 from nose_utils import assert_raises, raises, SkipTest
-from nose2.tools import cartesian_params
+from nose2.tools import cartesian_params, params
 
 
 def skip_second(src, dst):
@@ -315,6 +315,25 @@ def test_tfrecord_reader_rejects_oversized_payload_length():
     _assert_malformed_tfrecord_fails(
         record, "record payload length: 1024 bytes, available payload: 1 bytes"
     )
+
+
+@params(b"", b"image bytes")
+def test_tfrecord_reader_reads_string_value(value):
+    def message_field(field_number, data):
+        return bytes([field_number << 3 | 2, len(data)]) + data
+
+    bytes_list = message_field(1, value)
+    feature = message_field(1, bytes_list)
+    entry = message_field(1, b"image/encoded") + message_field(2, feature)
+    example = message_field(1, message_field(1, entry))
+    record = struct.pack("<QI", len(example), 0) + example + struct.pack("<I", 0)
+    data_dir, path, index_path = _write_tfrecord_with_index(record)
+    with data_dir:
+        pipe = tfrecord_pipe(fn.readers.tfrecord, path, index_path, device_id=None, batch_size=1)
+        (output,) = pipe.run()
+        np.testing.assert_array_equal(
+            output[0].as_array(copy=True), np.frombuffer(value, dtype=np.uint8)
+        )
 
 
 batch_size_alias_test = 64

@@ -29,6 +29,7 @@
 #include "dali/operators/reader/parser/parser.h"
 #include "dali/operators/reader/parser/tf_feature.h"
 #include "dali/operators/reader/parser/example.pb.h"
+#include "dali/operators/reader/parser/tfrecord_string_feature.h"
 
 namespace dali {
 
@@ -82,12 +83,13 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
       make_string("Error while parsing TFRecord file: ", tensor.GetSourceInfo(),
                   " (raw data length: ", length, " bytes)."));
 
+    const auto source = tensor.GetSourceInfo();
+    const auto &feature_map = example.features().feature();
     for (size_t i = 0; i < features_.size(); ++i) {
       auto& output = ws->Output<CPUBackend>(i);
       Feature& f = features_[i];
       std::string& name = feature_names_[i];
-      auto& feature = example.features().feature();
-      auto it = feature.find(name);
+      auto it = feature_map.find(name);
       // set type
       switch (f.GetType()) {
         case FeatureType::int64:
@@ -100,9 +102,9 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
             output.set_type(DALI_FLOAT);
           break;
       }
-      if (it == feature.end()) {
+      if (it == feature_map.end()) {
         output.Resize({});
-        output.SetSourceInfo(tensor.GetSourceInfo());
+        output.SetSourceInfo(source);
         continue;
       }
       auto& encoded_feature = it->second;
@@ -123,15 +125,21 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
               encoded_feature.int64_list().value().data(),
               encoded_feature.int64_list().value().size()*sizeof(int64_t));
           break;
-        case FeatureType::string:
+        case FeatureType::string: {
           if (!f.HasShape() || volume(f.Shape()) > 1) {
             DALI_FAIL("Tensors of strings are not supported.");
           }
-          output.Resize({static_cast<Index>(encoded_feature.bytes_list().value(0).size())});
-          std::memcpy(output.mutable_data<uint8_t>(),
-              encoded_feature.bytes_list().value(0).c_str(),
-              encoded_feature.bytes_list().value(0).size()*sizeof(uint8_t));
+          const auto &bytes_list = encoded_feature.bytes_list();
+          detail::ValidateTFRecordStringFeature(
+              UnexpectedStringFeatureKind(encoded_feature.kind_case()),
+              bytes_list.value_size(), name, source);
+          const auto &value = bytes_list.value(0);
+          output.Resize({static_cast<Index>(value.size())});
+          if (!value.empty()) {
+            std::memcpy(output.mutable_data<uint8_t>(), value.data(), value.size());
+          }
           break;
+        }
         case FeatureType::float32:
           number_of_elms = encoded_feature.float_list().value().size();
           if (!f.HasShape()) {
@@ -145,11 +153,25 @@ class TFRecordParser : public Parser<Tensor<CPUBackend>> {
               number_of_elms * sizeof(float));
           break;
       }
-      output.SetSourceInfo(tensor.GetSourceInfo());
+      output.SetSourceInfo(source);
     }
   }
 
  private:
+  static const char *UnexpectedStringFeatureKind(tensorflow::Feature::KindCase kind) {
+    switch (kind) {
+      case tensorflow::Feature::kBytesList:
+        return nullptr;
+      case tensorflow::Feature::kFloatList:
+        return "a float list";
+      case tensorflow::Feature::kInt64List:
+        return "an int64 list";
+      case tensorflow::Feature::KIND_NOT_SET:
+        return "no kind set";
+    }
+    return "an unknown kind";
+  }
+
   std::vector<std::string> feature_names_;
   std::vector<Feature> features_;
 
