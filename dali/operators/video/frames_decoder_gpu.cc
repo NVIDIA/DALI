@@ -1103,7 +1103,7 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   int64_t wanted_pts = index_[next_frame_idx_].pts;
   bool later_frame_buffered = false;
   for (auto &frame : frame_buffer_) {
-    if (frame.pts_ != -1 && frame.pts_ == wanted_pts) {
+    if (!frame.IsEmpty() && frame.pts_ == wanted_pts) {
       if (copy_to_output) {
         if (!frame.has_data_) {
           throw std::logic_error(make_string("Internal error: frame ", next_frame_idx_, " of \"",
@@ -1121,7 +1121,7 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
       next_frame_idx_ = next_frame_idx_ == NumFrames() - 1 ? -1 : next_frame_idx_ + 1;
       return true;
     }
-    later_frame_buffered = later_frame_buffered || (frame.pts_ != -1 && frame.pts_ > wanted_pts);
+    later_frame_buffered = later_frame_buffered || (!frame.IsEmpty() && frame.pts_ > wanted_pts);
   }
   // With the labels in display order, a later frame shown already: the frame wanted has no picture
   if (labels_from_parser_ && later_frame_buffered) {
@@ -1129,7 +1129,7 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
       // No frame before it to repeat: it takes the next picture shown, still buffered for its own
       BufferedFrame *next = nullptr;
       for (auto &frame : frame_buffer_) {
-        if (frame.pts_ != -1 && frame.pts_ > wanted_pts && (!next || frame.pts_ < next->pts_))
+        if (!frame.IsEmpty() && frame.pts_ > wanted_pts && (!next || frame.pts_ < next->pts_))
           next = &frame;
       }
       // It has its data unless the index says that the stream has no frames without pictures (see
@@ -1319,14 +1319,14 @@ bool FramesDecoderGpu::ReadNextFrameWithoutIndex(uint8_t *data) {
 
   if (frame_to_return_index == -1) {
     for (size_t i = 0; i < frame_buffer_.size(); ++i) {
-      if (frame_buffer_[i].pts_ != -1) {
+      if (!frame_buffer_[i].IsEmpty()) {
         frame_to_return_index = i;
         break;
       }
     }
 
     for (size_t i = 1; i < frame_buffer_.size(); ++i) {
-      if (frame_buffer_[i].pts_ != -1) {
+      if (!frame_buffer_[i].IsEmpty()) {
         if (frame_buffer_[frame_to_return_index].pts_ > frame_buffer_[i].pts_) {
           frame_to_return_index = i;
         }
@@ -1393,7 +1393,7 @@ bool FramesDecoderGpu::ReadNextFrame(uint8_t *data) {
 unsigned int FramesDecoderGpu::NumBufferedFrames() const {
   unsigned int num_buffered = 0;
   for (auto &frame : frame_buffer_) {
-    if (frame.pts_ != -1) {
+    if (!frame.IsEmpty()) {
       num_buffered++;
     }
   }
@@ -1426,7 +1426,7 @@ void FramesDecoderGpu::SendLastPacket(bool flush) {
     do {
       found_frame = false;
       for (auto &frame : frame_buffer_) {
-        if (frame.pts_ != -1 && HasIndex() && frame.pts_ == index_[next_frame_idx_].pts) {
+        if (!frame.IsEmpty() && HasIndex() && frame.pts_ == index_[next_frame_idx_].pts) {
           LOG_LINE << "Processing remaining buffered frame pts=" << frame.pts_ << " for index "
                    << next_frame_idx_ << std::endl;
           frame.Clear();
@@ -1463,7 +1463,7 @@ void FramesDecoderGpu::SendLastPacket(bool flush) {
 
 BufferedFrame& FramesDecoderGpu::FindEmptySlot() {
   for (auto &frame : frame_buffer_) {
-    if (frame.pts_ == -1) {
+    if (frame.IsEmpty()) {
       return frame;
     }
   }
@@ -1487,7 +1487,7 @@ void FramesDecoderGpu::AttachFrameBuffer(BufferedFrame &slot) {
   for (auto &other : frame_buffer_) {
     // the buffer of an empty slot, or of a slot that keeps only a timestamp: a conversion into it
     // runs on stream_, after any pending copy out of it
-    if (!other.frame_.empty() && (other.pts_ == -1 || !other.has_data_)) {
+    if (!other.frame_.empty() && (other.IsEmpty() || !other.has_data_)) {
       slot.frame_ = std::move(other.frame_);
       return;
     }
@@ -1559,7 +1559,7 @@ int FramesDecoderGpu::NumFrameBuffers() const {
 
 bool FramesDecoderGpu::HasEmptySlot() const {
   for (auto &frame : frame_buffer_) {
-    if (frame.pts_ == -1) {
+    if (frame.IsEmpty()) {
       return true;
     }
   }
@@ -1568,7 +1568,7 @@ bool FramesDecoderGpu::HasEmptySlot() const {
 
 bool FramesDecoderGpu::IsBufferEmpty() const {
   for (auto &frame : frame_buffer_) {
-    if (frame.pts_ != -1) {
+    if (!frame.IsEmpty()) {
       return false;
     }
   }
@@ -1579,7 +1579,7 @@ bool FramesDecoderGpu::IsBufferEmpty() const {
 unsigned int FramesDecoderGpu::NumEmptySpots() const {
   unsigned int num_empty = 0;
   for (auto &frame : frame_buffer_) {
-    if (frame.pts_ == -1) {
+    if (frame.IsEmpty()) {
       num_empty++;
     }
   }
