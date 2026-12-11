@@ -134,6 +134,7 @@ def test_cpu_ops_in_fork_of_gpu_process():
     ndd.tensor([1.0], device="gpu").evaluate()
 
     def child():
+        assert _backend.GetCUDADeviceCount() == 0
         np.testing.assert_array_equal(ndd.tensor([1.0]) + 1, [2.0])
         with assert_raises(RuntimeError, glob="*initialization error*"):
             ndd.tensor([1.0], device="gpu")
@@ -146,6 +147,7 @@ def test_cpu_ops_in_fork_of_gpu_process():
 
 def _run_with_cuda_disabled():
     _DisableCUDA("disabled by the test")
+    assert _backend.GetCUDADeviceCount() == 0
     np.testing.assert_array_equal(ndd.tensor([1.0]) + 1, [2.0])
     with assert_raises(RuntimeError, glob="disabled by the test"):
         ndd.tensor([1.0], device="gpu")
