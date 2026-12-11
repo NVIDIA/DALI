@@ -59,19 +59,19 @@ TEST(AudioDecoderImplTest, RejectInvalidOffsetAndLength) {
   for (double offset : {1.0, std::numeric_limits<double>::max()}) {
     for (double length : {-1.0, 0.0, 0.25, 10.0}) {
       SCOPED_TRACE(::testing::Message() << "offset=" << offset << ", length=" << length);
-      EXPECT_THROW(ProcessOffsetAndLength(meta, offset, length), std::runtime_error);
+      EXPECT_THROW(ProcessOffsetAndLength(meta, offset, length), std::out_of_range);
     }
   }
   for (double value : {std::numeric_limits<double>::quiet_NaN(),
                        std::numeric_limits<double>::infinity(),
                        -std::numeric_limits<double>::infinity()}) {
-    EXPECT_THROW(ProcessOffsetAndLength(meta, value, -1.0), std::runtime_error);
-    EXPECT_THROW(ProcessOffsetAndLength(meta, 0.0, value), std::runtime_error);
+    EXPECT_THROW(ProcessOffsetAndLength(meta, value, -1.0), std::invalid_argument);
+    EXPECT_THROW(ProcessOffsetAndLength(meta, 0.0, value), std::invalid_argument);
   }
   AudioMetadata large_meta{(int64_t{1} << 62) - 1, 1, 1};
-  EXPECT_THROW(ProcessOffsetAndLength(large_meta, 0x1p62, -1.0), std::runtime_error);
+  EXPECT_THROW(ProcessOffsetAndLength(large_meta, 0x1p62, -1.0), std::out_of_range);
   large_meta.length = std::numeric_limits<int64_t>::max();
-  EXPECT_THROW(ProcessOffsetAndLength(large_meta, 0x1p63, -1.0), std::runtime_error);
+  EXPECT_THROW(ProcessOffsetAndLength(large_meta, 0x1p63, -1.0), std::out_of_range);
 }
 
 TEST(AudioDecoderImplTest, ClipOffsetAndLength) {

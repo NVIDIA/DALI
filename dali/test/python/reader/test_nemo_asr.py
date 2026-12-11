@@ -63,7 +63,8 @@ def test_invalid_audio_segment(offset, duration):
             f"Requested offset {offset:g} s and duration {duration:g} s for file "
             f"'{audio_path}' produced 0 samples; expected between 1 and 8000 samples."
         )
-        with assert_raises(RuntimeError, glob=f"*{message}*"):
+        error_type = IndexError if offset > 0.5 else ValueError
+        with assert_raises(error_type, glob=f"*{message}*"):
             pipe = segment_pipe()
             pipe.build()
             pipe.run()
