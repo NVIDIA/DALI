@@ -14,10 +14,9 @@
 
 from pathlib import Path
 
-import cv2
 import numpy as np
 from nose2.tools import cartesian_params, params
-from nose_utils import assert_raises, raises
+from nose_utils import assert_raises, raises, attr
 from nvidia.dali import fn, pipeline_def
 from nvidia.dali.types import DALIDataType
 from test_utils import get_dali_extra_path
@@ -29,6 +28,8 @@ file_list = img_dir / "image_list.txt"
 
 def opencv_paste(image, ratio, paste_x, paste_y, fill_value):
     """Reimplement of paste operation with OpenCV copyMakeBorder"""
+    import cv2
+
     h, w = image.shape[:2]
     paste_h = int(h * ratio)
     paste_w = int(w * ratio)
@@ -51,6 +52,7 @@ def opencv_paste(image, ratio, paste_x, paste_y, fill_value):
     )
 
 
+@attr("cv2")
 @cartesian_params(["gpu", "cpu"], [111, [128, 73, 39]], [1.5, 2], [0.5, 0.6], [0.4, 0.6])
 def test_paste_op(device, fill_value, ratio, paste_x, paste_y):
 

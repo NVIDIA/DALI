@@ -18,10 +18,10 @@ import nvidia.dali.types as types
 import numpy as np
 import math
 import os
-import cv2
 import itertools
 from nose2.tools import params
 from test_utils import get_dali_extra_path
+from nose_utils import attr
 
 data_root = get_dali_extra_path()
 img_dir = os.path.join(data_root, "db", "single", "jpeg")
@@ -66,6 +66,8 @@ def get_mask(w, h, tile, ratio, angle, d):
 
 
 def check(result, input, tile, ratio, angle):
+    import cv2
+
     result = np.uint8(result)
     input = np.uint8(input)
     w = result.shape[1]
@@ -105,6 +107,7 @@ args = [
 ]
 
 
+@attr("cv2")
 @params(*itertools.product(devices, args))
 def test_gridmask_vs_cv(device, args):
     batch_size = 4
@@ -125,6 +128,7 @@ def run_random_test(batch_size, device):
             check(results[i], inputs[i], tile, ratio, angle)
 
 
+@attr("cv2")
 @params(*devices)
 def test_gridmask_vs_cv_random(device):
     batch_size = 4

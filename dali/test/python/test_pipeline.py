@@ -38,7 +38,7 @@ from test_utils import (
     get_dali_extra_path,
     RandomDataIterator,
 )
-from nose_utils import raises, assert_raises, assert_warns, SkipTest
+from nose_utils import raises, assert_raises, assert_warns, SkipTest, attr
 
 test_data_root = get_dali_extra_path()
 caffe_db_folder = os.path.join(test_data_root, "db", "lmdb")
@@ -699,6 +699,7 @@ def test_make_contiguous_serialize_and_use():
     compare_pipelines(pipe, new_pipe, batch_size, 5)
 
 
+@attr("cv2")
 def test_warpaffine():
     class HybridPipe(Pipeline):
         def __init__(self, batch_size, num_threads, device_id):

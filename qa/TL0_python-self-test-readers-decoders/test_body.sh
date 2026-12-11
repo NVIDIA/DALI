@@ -48,9 +48,9 @@ test_py_with_framework() {
 
 
     if [ -z "$DALI_ENABLE_SANITIZERS" ]; then
-      ${python_new_invoke_test} -A '!jpeg_scans_limit' -s decoder
+      ${python_new_invoke_test} -A '!jpeg_scans_limit,!cv2' -s decoder
     else
-      ${python_new_invoke_test} -A '!jpeg_scans_limit,!sanitizer_skip' -s decoder
+      ${python_new_invoke_test} -A '!jpeg_scans_limit,!sanitizer_skip,!cv2' -s decoder
     fi
 
     ${python_new_invoke_test} -s input
@@ -68,6 +68,14 @@ test_jpeg_scan_limit() {
     fi
 }
 
+test_opencv() {
+    if [ -z "$DALI_ENABLE_SANITIZERS" ]; then
+      ${python_new_invoke_test} -A 'cv2' -s decoder
+    else
+      ${python_new_invoke_test} -A 'cv2,!sanitizer_skip' -s decoder
+    fi
+}
+
 test_no_fw() {
     test_py_with_framework
     test_jpeg_scan_limit
@@ -75,4 +83,5 @@ test_no_fw() {
 
 run_all() {
   test_no_fw
+  test_opencv
 }
