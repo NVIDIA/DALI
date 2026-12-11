@@ -1805,6 +1805,156 @@ TEST_F(FramesDecoderGpuTest, SurfaceUnmappedAfterFailedConversion) {
   EXPECT_EQ(NVDECDecodersCreated(), num_created);
 }
 
+// The same, when the conversion of a batch of pictures fails (in DecodeFrames, which converts the
+// frames that it reads in batches): all the pictures of the batch are unmapped
+TEST_F(FramesDecoderGpuTest, SurfacesUnmappedAfterFailedBatchConversion) {
+  // 64x64: the conversion takes 32 pictures at once, as many as the decoder can map
+  auto path = make_string(testing::dali_extra_path(), "/db/video/small/small0.mp4");
+  NVDECDestroyUnusedDecoders();
+  for (int i = 0; i < 8; i++) {  // more pictures than the output surfaces of the cached decoder
+    FramesDecoderGpu decoder(path);
+    decoder.BuildIndex();
+    decoder.SetOutputType(DALI_INT16);
+    try {
+      DeviceBuffer<uint8_t> frames;
+      frames.resize(10 * decoder.FrameSize());
+      decoder.DecodeFrames(frames.data(), 0, 10, 1);
+      ADD_FAILURE() << "Expected the conversion to fail";
+    } catch (const std::exception &e) {
+      EXPECT_NE(std::string(e.what()).find("Unsupported type:"), std::string::npos) << e.what();
+    }
+    EXPECT_GE(decoder.MappedPictures(), 10);
+  }
+  size_t num_created = NVDECDecodersCreated();
+  FramesDecoderGpu decoder(path);
+  decoder.BuildIndex();
+  EXPECT_EQ(DecodeAndHash(decoder, FrameRange(0, 50)).size(), 50u);
+  EXPECT_EQ(decoder.ConversionLaunches(), 2);
+  // the decoder was taken from the cache, where the failed conversions left it
+  EXPECT_EQ(NVDECDecodersCreated(), num_created);
+}
+
+// DecodeFrames converts the frames that it reads in batches: in one kernel launch for up to
+// ConversionBatchLimit() pictures, as many as fit in kConversionBatchBytes as 8-bit RGB. The frames
+// are those that reading them one by one gives, which converts each picture alone: also with
+// B-frames, whose pictures the parser may show before they are read (they are buffered, and
+// converted to the output when they are read), and with seeks.
+TEST_F(FramesDecoderGpuTest, DecodeFramesConvertsInBatches) {
+  auto video_dir = make_string(testing::dali_extra_path(), "/db/video");
+  struct {
+    std::string path;
+    int batch;
+  } videos[] = {
+      // MPEG-4, 64x64
+      {make_string(video_dir, "/small/small0.mp4"), FramesDecoderGpu::kMaxConversionBatch},
+      // H.264 with B-frames, 800x600
+      {make_string(video_dir, "/cfr/test_2.mp4"), 2}};
+  for (auto &video : videos) {
+    SCOPED_TRACE(video.path);
+    FramesDecoderGpu indexed(video.path);
+    indexed.BuildIndex();
+    auto &index = indexed.GetIndex();
+    int n = index.size();
+    EXPECT_EQ(FramesDecoderGpu::ConversionBatchSize(indexed.Width(), indexed.Height()),
+              video.batch);
+    const std::pair<std::string, std::vector<int>> reads[] = {
+        {"in a row", FrameRange(0, n)},
+        {"stride 3", Strided(0, n, 3)},
+        {"with seeks", {2, 3, 30, 31, n - 1}}};
+    for (auto &[what, frame_ids] : reads) {
+      SCOPED_TRACE(what);
+      // The NVDEC decoder is set up for the stream, and not reconfigured from a larger one, which
+      // maps fewer pictures at once
+      NVDECDestroyUnusedDecoders();
+      std::vector<size_t> expected;
+      {
+        FramesDecoderGpu one_by_one(video.path);
+        one_by_one.SetIndex(index);
+        expected = ReadAndHash(one_by_one, frame_ids);
+        EXPECT_EQ(one_by_one.ConversionLaunches(), one_by_one.MappedPictures());
+      }
+      FramesDecoderGpu batched(video.path);
+      batched.SetIndex(index);
+      EXPECT_EQ(DecodeAndHash(batched, frame_ids), expected);
+      EXPECT_EQ(batched.ConversionBatchLimit(), video.batch);
+      EXPECT_GE(batched.MappedPictures(), static_cast<int64_t>(frame_ids.size()));
+      EXPECT_EQ(batched.ConversionLaunches(), div_ceil(batched.MappedPictures(), video.batch));
+    }
+  }
+}
+
+// A decoder reconfigured from a larger one keeps the output surfaces of the larger one, so it maps
+// fewer pictures at once than one created for the stream: it converts smaller batches
+TEST_F(FramesDecoderGpuTest, ReconfiguredDecoderConvertsSmallerBatches) {
+  auto video_dir = make_string(testing::dali_extra_path(), "/db/video");
+  // MPEG-4, 64x64: batches of 32 pictures
+  auto small_path = make_string(video_dir, "/small/small0.mp4");
+  // MPEG-4, 800x600: 2 output surfaces
+  auto large_path = make_string(video_dir, "/cfr/test_2_mpeg4.mp4");
+  NVDECDestroyUnusedDecoders();
+  {
+    FramesDecoderGpu large(large_path);
+    large.BuildIndex();
+    ASSERT_EQ(large.Width(), 800);
+    large.ReadNextFrame(FrameData());
+    EXPECT_EQ(large.ConversionBatchLimit(), 2);
+  }
+  size_t num_reconfigured = NVDECDecodersReconfigured();
+  FramesDecoderGpu reconfigured(small_path);
+  reconfigured.BuildIndex();
+  int n = reconfigured.NumFrames();
+  auto frames = DecodeAndHash(reconfigured, FrameRange(0, n));
+  if (NVDECDecodersReconfigured() == num_reconfigured)
+    GTEST_SKIP() << "The driver does not reconfigure NVDEC decoders";
+  EXPECT_EQ(reconfigured.ConversionBatchLimit(), 2);
+  EXPECT_EQ(reconfigured.ConversionLaunches(), div_ceil(reconfigured.MappedPictures(), 2));
+
+  FramesDecoderGpu one_by_one(small_path);  // a new NVDEC decoder: the other one is in use
+  one_by_one.SetIndex(reconfigured.GetIndex());
+  EXPECT_EQ(frames, ReadAndHash(one_by_one, FrameRange(0, n)));
+}
+
+// When a DeferredFramesScope ends without Finish(), e.g. when reading a frame throws, the frames
+// read in it are dropped: their pictures are unmapped, and not converted, so their output is left
+// as it is (those that the decoder buffered for later reads are converted). The decoder reads the
+// next frames as usual.
+TEST_F(FramesDecoderGpuTest, DeferredFramesDroppedWithoutFinish) {
+  auto path = make_string(testing::dali_extra_path(), "/db/video/small/small0.mp4");
+  NVDECDestroyUnusedDecoders();
+  FramesDecoderGpu decoder(path);
+  decoder.BuildIndex();
+  ASSERT_EQ(decoder.NumFrames(), 50);
+  size_t frame_size = decoder.FrameSize();
+  DeviceBuffer<uint8_t> frames;
+  frames.resize(50 * frame_size);
+  CUDA_CALL(cudaMemsetAsync(frames.data(), 0x55, 50 * frame_size, kStream));
+  // more frames than the decoder can map at once (32), so they must be unmapped
+  for (int round = 0; round < 4; round++) {
+    FramesDecoderBase::DeferredFramesScope deferred(decoder);
+    for (int i = 0; i < 12; i++) {
+      int frame = 12 * round + i;
+      ASSERT_TRUE(decoder.ReadNextFrame(frames.data() + frame * frame_size));
+    }
+  }
+  EXPECT_GE(decoder.MappedPictures(), 48);
+  std::vector<uint8_t> host(48 * frame_size);
+  MemCopy(host.data(), frames.data(), host.size(), kStream);
+  CUDA_CALL(cudaStreamSynchronize(kStream));
+  EXPECT_EQ(std::count(host.begin(), host.end(), 0x55), static_cast<ptrdiff_t>(host.size()))
+      << "The frames dropped were written";
+
+  {
+    FramesDecoderBase::DeferredFramesScope deferred(decoder);
+    ASSERT_TRUE(decoder.ReadNextFrame(frames.data() + 48 * frame_size));
+    ASSERT_TRUE(decoder.ReadNextFrame(frames.data() + 49 * frame_size));
+    deferred.Finish();
+  }
+  FramesDecoderGpu one_by_one(path);
+  one_by_one.SetIndex(decoder.GetIndex());
+  EXPECT_EQ(HashFrames(frames.data() + 48 * frame_size, 2, frame_size, kStream),
+            ReadAndHash(one_by_one, {48, 49}));
+}
+
 // When none of the cached decoders that were set up for the format of a stream is free, a larger
 // free one is reconfigured for it, instead of creating a decoder, which takes much longer (and
 // destroying one, when the cache is full). It has to decode the stream as a new decoder would.

@@ -393,7 +393,11 @@ class NVDECCache {
       decoder_info.ulTargetWidth = video_format->display_area.right -
                                    video_format->display_area.left;
       decoder_info.ulNumDecodeSurfaces = num_decode_surfaces;
-      decoder_info.ulNumOutputSurfaces = 2;
+      // As many as the color conversion maps at once (see FramesDecoderGpu::ConversionBatchSize).
+      // A decoder reconfigured for a smaller stream keeps them: it converts smaller batches then.
+      decoder_info.ulNumOutputSurfaces = std::max(
+          2, FramesDecoderGpu::ConversionBatchSize(decoder_info.ulTargetWidth,
+                                                   decoder_info.ulTargetHeight));
 
       auto& area = decoder_info.display_area;
       area.left   = video_format->display_area.left;
@@ -412,6 +416,7 @@ class NVDECCache {
       decoder_inst.max_height = decoder_info.ulMaxHeight;
       decoder_inst.max_width = decoder_info.ulMaxWidth;
       decoder_inst.num_decode_surfaces = num_decode_surfaces;
+      decoder_inst.num_output_surfaces = decoder_info.ulNumOutputSurfaces;
       decoder_inst.max_num_decode_surfaces = num_decode_surfaces;
       decoder_inst.codec_type = codec_type;
       decoder_inst.chroma_format = chroma_format;
@@ -702,7 +707,15 @@ void FramesDecoderGpu::InitGpuDecoder(CUVIDEOFORMAT *video_format) {
       surface_height_ = format.coded_height;
     }
     nvdecode_state_->decoder = frame_dec_gpu_impl::NVDECCache::GetDecoderFromCache(&format);
+    conversion_batch_size_ =
+        std::min<int>(ConversionBatchSize(Width(), Height()),
+                      nvdecode_state_->decoder.NumOutputSurfaces());
   }
+}
+
+int FramesDecoderGpu::ConversionBatchSize(int width, int height) {
+  int64_t frame_bytes = std::max<int64_t>(static_cast<int64_t>(width) * height * 3, 1);
+  return std::clamp<int64_t>(kConversionBatchBytes / frame_bytes, 1, kMaxConversionBatch);
 }
 
 bool FramesDecoderGpu::ReadSelectedStreamPacket(AVPacket *packet) {
@@ -912,6 +925,9 @@ int FramesDecoderGpu::ProcessPictureDecode(CUVIDPICPARAMS *picture_params) {
                 codec_params_->codec_id != AV_CODEC_ID_H264 || labels_from_parser_ ||
                 ShouldDecodePicture(pts);
   if (decode) {
+    // The surface may hold a picture that is still mapped, its conversion waiting for those of the
+    // pictures mapped after it (QueueConversion)
+    nvdecode_state_->WaitForPostProcessing(picture_params->CurrPicIdx);
     CUDA_CALL(cuvidDecodePicture(nvdecode_state_->decoder, picture_params));
     nvdecode_state_->last_decoded = picture_params->CurrPicIdx;
     nvdecode_state_->last_mapped = false;
@@ -1054,46 +1070,140 @@ int FramesDecoderGpu::HandlePictureDisplay(CUVIDPARSERDISPINFO *picture_display_
   if (picture_display_info->picture_index == nvdecode_state_->last_decoded)
     nvdecode_state_->last_mapped = true;
 
-  LOG_LINE << "ConvertVideoColorSpace with conversion_type_="
-           << static_cast<int>(conversion_type_) << " and dimensions " << Height() << "x" << Width()
-           << std::endl;
-  // The surface is unmapped on every exit, also when the conversion fails: otherwise the decoder
-  // goes back to the NVDEC cache with one output surface less. Work already queued may still read
-  // the surface, so it is waited for first; it is not safe to unmap otherwise. If the wait or the
-  // unmap fails, there is no way to recover and the process terminates.
-  auto unmap_surface = AtScopeExit([&] {
-    CUDA_DTOR_CALL(cudaStreamSynchronize(stream_));
-    CUDA_DTOR_CALL(cuvidUnmapVideoFrame(nvdecode_state_->decoder, frame));
-  });
-
-  TYPE_SWITCH(dtype_, type2id, OutType, (uint8_t, float), (
-    ConvertVideoColorSpace(
-      reinterpret_cast<OutType *>(frame_output), Width() * 3,
-      reinterpret_cast<const uint8_t *>(frame), static_cast<int>(pitch),
-      Height(),
-      Width(),
-      conversion_type_,
-      false,  // normalized_range_,
-      stream_,
-      surface_height_);
-  ), DALI_FAIL(make_string("Unsupported type: ", dtype_)));
+  QueueConversion({frame, pitch, picture_display_info->picture_index, frame_output});
 
   if (keep_as_last_frame)
     KeepAsLastFrame(frame_output);
   if (fill_from_this) {
     // The picture was buffered for its own frame (a later one): the frame wanted is a copy of it
-    copyD2D(static_cast<uint8_t *>(current_frame_output_),
-            static_cast<const uint8_t *>(frame_output), FrameBytes(), stream_);
+    CopyFrameData(current_frame_output_, frame_output, FrameBytes());
     if (ShouldKeepLastFrame())
       KeepAsLastFrame(frame_output);
     frame_returned_ = true;
   }
 
-  // TODO(awolant): Alternative is to copy the data to a buffer
-  // and then process it on the stream. Check, if this is faster, when
-  // the benchmark is ready.
-
   return 1;
+}
+
+void FramesDecoderGpu::QueueConversion(const NvDecodeState::MappedPicture &picture) {
+  auto &state = *nvdecode_state_;
+  // A batch never holds more pictures than kMaxConversionBatch, which the vector holds without
+  // allocating: the picture is taken as mapped before anything can throw
+  assert(static_cast<int>(state.mapped.size()) < kMaxConversionBatch);
+  state.mapped.push_back(picture);
+  int last = static_cast<int>(state.mapped.size()) - 1;
+  // Two conversions into the same buffer (e.g. a frame buffer that a flush emptied, given to
+  // another frame) are done in the order of the pictures, not in one launch, where they would race
+  for (int i = state.num_converted; i < last; i++) {
+    if (state.mapped[i].out == picture.out) {
+      LaunchConversions(last);
+      break;
+    }
+  }
+  if (!defer_frames_ || static_cast<int>(state.mapped.size()) >= conversion_batch_size_)
+    FinishConversions();
+}
+
+void FramesDecoderGpu::LaunchConversions(int end) {
+  if (!nvdecode_state_)
+    return;
+  auto &state = *nvdecode_state_;
+  if (end < 0)
+    end = state.mapped.size();
+  if (end <= state.num_converted)
+    return;
+  LOG_LINE << "ConvertVideoColorSpace of " << end - state.num_converted
+           << " pictures with conversion_type_=" << static_cast<int>(conversion_type_)
+           << " and dimensions " << Height() << "x" << Width() << std::endl;
+  // The chroma plane follows the luma plane of the surface, padded to an even number of rows
+  int luma_rows = align_up(surface_height_ > 0 ? surface_height_ : Height(), 2);
+  TYPE_SWITCH(dtype_, type2id, OutType, (uint8_t, float), (
+    SmallVector<NV12Frame<OutType>, kMaxConversionBatch> frames;
+    for (int i = state.num_converted; i < end; i++) {
+      auto &picture = state.mapped[i];
+      auto *luma = reinterpret_cast<const uint8_t *>(picture.frame);
+      frames.push_back({static_cast<OutType *>(picture.out), luma,
+                        luma + static_cast<ptrdiff_t>(luma_rows) * picture.pitch,
+                        static_cast<int>(picture.pitch)});
+    }
+    ConvertVideoColorSpace(make_cspan(frames), Width() * 3, Height(), Width(), conversion_type_,
+                           false,  // normalized_range_
+                           stream_);
+  ), DALI_FAIL(make_string("Unsupported type: ", dtype_)));
+  state.num_converted = end;
+  conversion_launches_++;
+}
+
+void FramesDecoderGpu::FinishConversions() {
+  if (!nvdecode_state_ || nvdecode_state_->mapped.empty())
+    return;
+  // The surfaces are unmapped on every exit, also when the conversion fails: otherwise the decoder
+  // goes back to the NVDEC cache with fewer output surfaces. Work already queued may still read
+  // them, so it is waited for first; it is not safe to unmap otherwise.
+  auto unmap_surfaces = AtScopeExit([&] { nvdecode_state_->UnmapPictures(); });
+  LaunchConversions();
+}
+
+void FramesDecoderGpu::FinishFrames() {
+  FinishConversions();
+}
+
+void FramesDecoderGpu::DropUnfinishedFrames() noexcept {
+  if (!nvdecode_state_)
+    return;
+  auto &state = *nvdecode_state_;
+  // Only the frames read into the output are dropped. The frames that the decoder keeps in its own
+  // buffers, for later reads (buffered frames, the last frame read), are converted.
+  auto is_own_buffer = [&](const void *buffer) {
+    if (!last_frame_.empty() && buffer == last_frame_.data())
+      return true;
+    for (auto &slot : frame_buffer_) {
+      if (!slot.frame_.empty() && buffer == slot.frame_.data())
+        return true;
+    }
+    return false;
+  };
+  auto begin = state.mapped.begin() + state.num_converted;
+  auto own = std::partition(begin, state.mapped.end(),
+                            [&](auto &picture) { return is_own_buffer(picture.out); });
+  try {
+    LaunchConversions(static_cast<int>(own - state.mapped.begin()));
+  } catch (...) {
+    // Not converted: reading those frames with their data fails, instead of giving stale pixels
+    for (auto it = begin; it != own; ++it) {
+      if (it->out == last_frame_.data())
+        has_last_frame_ = false;
+      for (auto &slot : frame_buffer_) {
+        if (slot.pts_ != -1 && slot.frame_.data() == it->out)
+          slot.SetTimestamp(slot.pts_);
+      }
+    }
+  }
+  state.UnmapPictures();
+}
+
+void FramesDecoderGpu::CopyFrameData(void *dst, const void *src, size_t bytes) {
+  LaunchConversions();
+  copyD2D(static_cast<uint8_t *>(dst), static_cast<const uint8_t *>(src), bytes, stream_);
+}
+
+void FramesDecoderGpu::MoveFrameData(void *dst, const void *src, size_t bytes) {
+  if (nvdecode_state_) {
+    auto &state = *nvdecode_state_;
+    // the pictures whose conversion is not queued yet
+    auto begin = state.mapped.begin() + state.num_converted, end = state.mapped.end();
+    auto converted_to = [&](const void *buffer) {
+      return std::find_if(begin, end, [&](auto &picture) { return picture.out == buffer; });
+    };
+    // Unless `dst` is written by one of them: then it is copied, after them
+    auto picture = converted_to(src);
+    if (picture != end && converted_to(dst) == end) {
+      LOG_LINE << "Converting the buffered picture to the output instead" << std::endl;
+      picture->out = dst;
+      return;
+    }
+  }
+  CopyFrameData(dst, src, bytes);
 }
 
 void FramesDecoderGpu::SeekFrame(int frame_id) {
@@ -1126,10 +1236,10 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
                                              "kept."));
         }
         LOG_LINE << "Copying from frame buffer to frame_output" << std::endl;
-        copyD2D(data, frame.frame_.data(), FrameSize(), stream_);
+        MoveFrameData(data, frame.frame_.data(), FrameSize());
       }
       if (ShouldKeepLastFrame() && frame.has_data_)
-        KeepAsLastFrame(frame.frame_.data());
+        KeepAsLastFrame(copy_to_output ? data : frame.frame_.data());
       LOG_LINE << "Found buffered frame with pts=" << frame.pts_ << std::endl;
 
       frame.Clear();
@@ -1154,7 +1264,7 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
                                            Filename(), "\" is read, but it has no picture, and "
                                            "only the timestamp of the next frame shown was kept."));
       }
-      copyD2D(data, next->frame_.data(), FrameSize(), stream_);
+      CopyFrameData(data, next->frame_.data(), FrameSize());
       if (ShouldKeepLastFrame())
         KeepAsLastFrame(next->frame_.data());
     } else {
@@ -1370,11 +1480,8 @@ bool FramesDecoderGpu::ReadNextFrameWithoutIndex(uint8_t *data) {
     LOG_LINE << "Copying from frame buffer at index " << frame_to_return_index
              << " to frame_output at " << current_frame_output_ << " (frame_idx=" << next_frame_idx_
              << ")" << std::endl;
-    copyD2D(
-      static_cast<uint8_t *>(current_frame_output_),
-      frame_buffer_[frame_to_return_index].frame_.data(),
-      total_size,
-      stream_);
+    MoveFrameData(current_frame_output_, frame_buffer_[frame_to_return_index].frame_.data(),
+                  total_size);
   }
 
   LOG_LINE << (current_copy_to_output_ ? "Read" : "Skip") << " frame, index " << next_frame_idx_
@@ -1630,7 +1737,7 @@ uint8_t *FramesDecoderGpu::LastFrame() {
 
 void FramesDecoderGpu::KeepAsLastFrame(const void *frame) {
   if (frame != last_frame_.data())
-    copyD2D(LastFrame(), static_cast<const uint8_t *>(frame), FrameBytes(), stream_);
+    CopyFrameData(LastFrame(), frame, FrameBytes());
   has_last_frame_ = true;
 }
 
@@ -1643,12 +1750,38 @@ void FramesDecoderGpu::RepeatLastFrame(void *data) {
           make_string("Frame ", next_frame_idx_, " of \"", Filename(),
                       "\" has no picture of its own, and no frame next to it to show."));
     }
-    copyD2D(static_cast<uint8_t *>(data), last_frame_.data(), FrameBytes(), stream_);
+    CopyFrameData(data, last_frame_.data(), FrameBytes());
   }
   frame_returned_ = true;
 }
 
+void NvDecodeState::UnmapPictures() noexcept {
+  if (mapped.empty())
+    return;
+  CUDA_DTOR_CALL(cudaStreamSynchronize(stream));
+  for (auto &picture : mapped)
+    CUDA_DTOR_CALL(cuvidUnmapVideoFrame(decoder, picture.frame));
+  mapped.clear();
+  num_converted = 0;
+  num_postprocessed = 0;
+}
+
 NvDecodeState::~NvDecodeState() {
+  if (decoder && !mapped.empty()) {
+    cudaError_t err = cudaStreamSynchronize(stream);  // before the unmap, which does not wait
+    if (err != cudaSuccess && err != cudaErrorCudartUnloading) {
+      cudaGetLastError();  // clear the error
+      for (auto &picture : mapped)
+        cuvidUnmapVideoFrame(decoder, picture.frame);  // the decoder is destroyed below
+      DALI_WARN(make_string("Could not wait for the mapped pictures of an NVDEC decoder (",
+                            cudaGetErrorName(err), "); destroying it."));
+      decoder.Discard();
+      return;
+    }
+    for (auto &picture : mapped)
+      CUDA_DTOR_CALL(cuvidUnmapVideoFrame(decoder, picture.frame));
+    mapped.clear();
+  }
   if (decoder && last_decoded >= 0 && !last_mapped) {
     CUdeviceptr frame = 0;
     unsigned int pitch = 0;
@@ -1722,6 +1855,7 @@ bool FramesDecoderGpu::SupportsHevc() {
 }
 
 void FramesDecoderGpu::CopyFrame(uint8_t *dst, const uint8_t *src) {
+  LaunchConversions();  // `src` may be a frame read, whose conversion is not queued yet
   CUDA_CALL(cudaMemcpyAsync(dst, src, FrameSize(), cudaMemcpyDeviceToDevice, stream_));
 }
 

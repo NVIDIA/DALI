@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <random>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include "dali/core/cuda_error.h"
@@ -88,7 +90,97 @@ dvec3 ReferenceRGB(u8vec3 yuv, bool full_range) {
   return {r, g, b};
 }
 
+// Converts the frames of `surfaces` one by one, and in one batch that takes their chroma planes from
+// `chroma` instead, and expects the same output
+template <typename Out>
+void ExpectBatchConvertsEachFrameAsAlone(int width, int height, const std::vector<int> &pitches,
+                                         const uint8_t *surfaces,
+                                         const std::vector<size_t> &offsets,
+                                         const uint8_t *chroma,
+                                         const std::vector<size_t> &chroma_offsets,
+                                         VideoColorSpaceConversionType type, bool normalized) {
+  SCOPED_TRACE(make_string("type ", type, normalized ? ", normalized" : "",
+                           std::is_same_v<Out, float> ? ", float" : ""));
+  int num_frames = pitches.size();
+  size_t frame_size = static_cast<size_t>(width) * height * 3;
+  size_t out_size = frame_size * num_frames;
+  auto d_out = mm::alloc_raw_unique<Out, mm::memory_kind::device>(out_size);
+  std::vector<Out> expected(out_size), out(out_size);
+
+  for (int f = 0; f < num_frames; f++) {
+    ConvertVideoColorSpace(d_out.get() + f * frame_size, width * 3, surfaces + offsets[f],
+                           pitches[f], height, width, type, normalized, 0);
+  }
+  CUDA_CALL(cudaMemcpy(expected.data(), d_out.get(), out_size * sizeof(Out),
+                       cudaMemcpyDeviceToHost));
+
+  std::vector<NV12Frame<Out>> frames;
+  for (int f = 0; f < num_frames; f++) {
+    frames.push_back({d_out.get() + f * frame_size, surfaces + offsets[f],
+                      chroma + chroma_offsets[f], pitches[f]});
+  }
+  // A pixel that is not written keeps the value the output was filled with
+  for (uint8_t fill : {0x00, 0xff}) {
+    CUDA_CALL(cudaMemset(d_out.get(), fill, out_size * sizeof(Out)));
+    ConvertVideoColorSpace(make_cspan(frames), width * 3, height, width, type, normalized, 0);
+    CUDA_CALL(cudaMemcpy(out.data(), d_out.get(), out_size * sizeof(Out),
+                         cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < out_size; i++) {
+      ASSERT_EQ(out[i], expected[i]) << "frame " << i / frame_size << ", value "
+                                     << i % frame_size << ", fill " << int(fill);
+    }
+  }
+}
+
 }  // namespace
+
+// The frames of a batch are converted as each of them alone, in fewer kernel launches: also more
+// frames than a launch takes, with pitches of their own, odd sizes, and chroma planes anywhere (the
+// planes are found by the caller)
+TEST(ConvertVideoColorSpaceTest, BatchConvertsEachFrameAsAlone) {
+  std::mt19937 rng(1234);
+  std::uniform_int_distribution<int> sample(0, 255);
+  const std::pair<int, int> sizes[] = {{2, 2}, {65, 37}, {130, 70}};
+  const int num_frames = 40;  // more than a kernel launch converts
+  for (auto [width, height] : sizes) {
+    SCOPED_TRACE(make_string(width, "x", height));
+    int chroma_rows = div_ceil(height, 2);
+    // Each frame as an NVDEC surface: the luma rows, padded to an even number, then the chroma
+    std::vector<int> pitches(num_frames);
+    std::vector<size_t> offsets(num_frames + 1), chroma_offsets(num_frames + 1);
+    for (int f = 0; f < num_frames; f++) {
+      pitches[f] = align_up(2 * div_ceil(width, 2), kStrideAlignment) + kStrideAlignment * (f % 3);
+      offsets[f + 1] =
+          offsets[f] + static_cast<size_t>(pitches[f]) * (align_up(height, 2) + chroma_rows);
+      chroma_offsets[f + 1] = chroma_offsets[f] + static_cast<size_t>(pitches[f]) * chroma_rows;
+    }
+    std::vector<uint8_t> surfaces(offsets.back());
+    for (auto &value : surfaces)
+      value = sample(rng);
+    auto d_surfaces = mm::alloc_raw_unique<uint8_t, mm::memory_kind::device>(surfaces.size());
+    CUDA_CALL(cudaMemcpy(d_surfaces.get(), surfaces.data(), surfaces.size(),
+                         cudaMemcpyHostToDevice));
+    // The chroma planes of the frames, in another allocation
+    auto d_chroma = mm::alloc_raw_unique<uint8_t, mm::memory_kind::device>(chroma_offsets.back());
+    for (int f = 0; f < num_frames; f++) {
+      size_t surface_chroma = offsets[f] + static_cast<size_t>(pitches[f]) * align_up(height, 2);
+      CUDA_CALL(cudaMemcpy(d_chroma.get() + chroma_offsets[f], d_surfaces.get() + surface_chroma,
+                           chroma_offsets[f + 1] - chroma_offsets[f], cudaMemcpyDeviceToDevice));
+    }
+    for (auto type : {VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB,
+                      VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB_BT709_FULL_RANGE,
+                      VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_UPSAMPLE}) {
+      for (bool normalized : {false, true}) {
+        ExpectBatchConvertsEachFrameAsAlone<uint8_t>(width, height, pitches, d_surfaces.get(),
+                                                     offsets, d_chroma.get(), chroma_offsets,
+                                                     type, normalized);
+        ExpectBatchConvertsEachFrameAsAlone<float>(width, height, pitches, d_surfaces.get(),
+                                                   offsets, d_chroma.get(), chroma_offsets, type,
+                                                   normalized);
+      }
+    }
+  }
+}
 
 // The conversion launches one thread per 2x2 pixels. The sizes are not multiples of the block
 // (64x4 pixels), so that every pixel, also at the right and bottom edges, has to be covered by

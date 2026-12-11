@@ -33,6 +33,7 @@ extern "C" {
 #include "dali/core/unique_handle.h"
 
 #include "dali/core/dev_buffer.h"
+#include "dali/core/small_vector.h"
 
 namespace dali {
 
@@ -69,6 +70,9 @@ struct DecInstance {
   int display_left = 0;
   int display_top = 0;
   unsigned num_decode_surfaces = 0;
+  // How many pictures can be mapped at once (ulNumOutputSurfaces): it is set when the decoder is
+  // created, for its size, and is kept when it is reconfigured
+  unsigned num_output_surfaces = 0;
   // What the decoder was created for, so what it can be reconfigured for
   unsigned max_num_decode_surfaces = 0;
   unsigned max_height = 0;
@@ -122,6 +126,11 @@ class NVDECLease {
       return decoder != nullptr;
     }
 
+    /** @brief How many pictures of the decoder can be mapped at once. */
+    unsigned NumOutputSurfaces() const noexcept {
+      return decoder->num_output_surfaces;
+    }
+
  private:
     NVDECCache *owner = nullptr;
     DecInstance *decoder = nullptr;
@@ -146,6 +155,50 @@ struct NvDecodeState {
   // which is destroyed before this is
   cudaStream_t stream = 0;
 
+  /** @brief A picture mapped for its color conversion, which may wait for those of others. */
+  struct MappedPicture {
+    CUdeviceptr frame = 0;   // the output surface
+    unsigned pitch = 0;
+    int picture_index = -1;  // the decode surface
+    void *out = nullptr;     // where it is converted to
+  };
+
+  // The pictures mapped and not unmapped yet, in the order in which they were mapped (see
+  // FramesDecoderGpu::QueueConversion). The conversions of the first `num_converted` are queued on
+  // `stream`, and the first `num_postprocessed` are known to be post-processed into their output
+  // surfaces (see WaitForPostProcessing). There are never more than
+  // FramesDecoderGpu::kMaxConversionBatch.
+  SmallVector<MappedPicture, 32> mapped;
+  int num_converted = 0;
+  int num_postprocessed = 0;
+
+  /**
+   * @brief Waits for the post-processing of the mapped pictures, if one of them is decoded to this
+   *        surface, before another picture is decoded to it.
+   *
+   * The map of a picture queues its post-processing into an output surface on `stream`, and
+   * nvcuvid.h does not say that a decode to its surface waits for that. The output surface is
+   * another one, so the picture stays mapped, for a conversion later. The post-processing was
+   * queued when the picture was displayed, before the packets that follow were parsed, so it is
+   * usually done by now, and the wait does not block.
+   */
+  void WaitForPostProcessing(int picture_index) {
+    for (int i = num_postprocessed; i < static_cast<int>(mapped.size()); i++) {
+      if (mapped[i].picture_index == picture_index) {
+        CUDA_CALL(cudaStreamSynchronize(stream));
+        num_postprocessed = mapped.size();
+        return;
+      }
+    }
+  }
+
+  /**
+   * @brief Waits for `stream` and unmaps the mapped pictures: those whose conversion is not queued
+   *        are dropped. If the wait or an unmap fails, there is no way to recover and the process
+   *        terminates.
+   */
+  void UnmapPictures() noexcept;
+
   /**
    * @brief Waits for the pictures that were sent to the decoder, before it goes back to the cache.
    *
@@ -159,6 +212,9 @@ struct NvDecodeState {
    * The map also post-processes the picture into an output surface, on `stream`, and neither the
    * map nor the unmap waits for that: the stream is synchronized before the unmap, as it is when a
    * picture is displayed. If the map or the wait fails, the decoder is destroyed instead.
+   *
+   * The pictures still mapped (whose conversion was dropped, e.g. after an error) are unmapped,
+   * after the same wait.
    */
   ~NvDecodeState();
 };
@@ -323,6 +379,38 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   }
 
   /**
+   * @brief How many frames are converted at once, at most, when the decoder writes the frames read
+   *        later (in a FramesDecoderBase::DeferredFramesScope): as many as fit in
+   *        kConversionBatchBytes as 8-bit RGB, from 1 to kMaxConversionBatch. As many pictures are
+   *        mapped at once, so the NVDEC decoder of a stream is created with as many output
+   *        surfaces (at least 2).
+   *
+   * One kernel launch converts the pictures of a batch, and the stream is synchronized once for
+   * them, before they are unmapped: for small frames, those cost more than the conversion itself.
+   */
+  static int ConversionBatchSize(int width, int height);
+
+  static constexpr int64_t kConversionBatchBytes = 4 << 20;
+  static constexpr int kMaxConversionBatch = 32;
+
+  /**
+   * @brief How many frames the decoder converts at once, at most (in a DeferredFramesScope): the
+   *        ConversionBatchSize of the stream, unless its NVDEC decoder, taken from the cache, can
+   *        map fewer pictures at once. 1 before the decoder is set up.
+   */
+  int ConversionBatchLimit() const {
+    return conversion_batch_size_;
+  }
+
+  /**
+   * @brief Number of kernel launches of the color conversion so far, each for a batch of pictures
+   *        (for tests and diagnostics).
+   */
+  int64_t ConversionLaunches() const {
+    return conversion_launches_;
+  }
+
+  /**
    * @brief Number of pictures mapped and converted so far (for tests and diagnostics).
    *
    * Pictures that cannot be read with their data when they are displayed (ShouldBufferPixels is
@@ -440,6 +528,8 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   std::unique_ptr<NvDecodeState> nvdecode_state_;
 
   int64_t mapped_pictures_ = 0;  // see MappedPictures
+  int64_t conversion_launches_ = 0;  // see ConversionLaunches
+  int conversion_batch_size_ = 1;  // see ConversionBatchLimit
   BufferedFrameData buffered_frame_data_ = BufferedFrameData::kIfRead;
 
   void *current_frame_output_ = nullptr;
@@ -489,6 +579,50 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   int surface_height_ = 0;
 
   void SendLastPacket(bool flush = false);
+
+  void FinishFrames() override;
+
+  void DropUnfinishedFrames() noexcept override;
+
+  /**
+   * @brief Converts a mapped picture into `picture.out`, later if the frames read are written later
+   *        (defer_frames_): then with the pictures mapped after it, in one kernel launch, once
+   *        there are ConversionBatchLimit() of them or something needs the pixels (see
+   *        LaunchConversions and FinishConversions). Otherwise, it is converted and unmapped
+   *        right away.
+   *
+   * The picture is taken as mapped, to be unmapped, also if this throws.
+   */
+  void QueueConversion(const NvDecodeState::MappedPicture &picture);
+
+  /**
+   * @brief Queues the conversions of the mapped pictures that are not queued yet on stream_, up
+   *        to the `end`-th mapped picture (all of them if -1), in one kernel launch. They stay
+   *        mapped.
+   *
+   * Anything that is queued on stream_ after this is ordered after the conversions, so this is
+   * called before an operation reads or writes a frame that may wait for one (CopyFrameData).
+   */
+  void LaunchConversions(int end = -1);
+
+  /**
+   * @brief Queues the conversions not queued yet (LaunchConversions), waits for them and unmaps
+   *        all the mapped pictures. They are unmapped also if the conversion fails.
+   */
+  void FinishConversions();
+
+  /**
+   * @brief Copies `bytes` of frame data on stream_, after the conversions of the pictures mapped so
+   *        far, which may write to `src` or `dst`.
+   */
+  void CopyFrameData(void *dst, const void *src, size_t bytes);
+
+  /**
+   * @brief Like CopyFrameData, for a frame buffer that is not read after this (e.g. a buffered frame
+   *        that is read, and then cleared): if the conversion of its picture is not queued yet, it
+   *        writes to `dst` instead, and the buffer does not receive the frame.
+   */
+  void MoveFrameData(void *dst, const void *src, size_t bytes);
 
   BufferedFrame& FindEmptySlot();
 
