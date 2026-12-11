@@ -1337,6 +1337,11 @@ bool FramesDecoderGpu::ReadNextFrameWithoutIndex(uint8_t *data) {
   // This has to be separate if statement, because condition
   // might have changed in the previous one.
   if (frame_to_return_index == -1) {
+    // The stream is over, but the frame count (the one from the container header) has more frames:
+    // the frames past the last picture (e.g. a truncated file, or a trailing not-coded VOP) repeat
+    // the last frame
+    RepeatLastFrame(current_copy_to_output_ ? current_frame_output_ : nullptr);
+    next_frame_idx_ = next_frame_idx_ + 1 < NumFrames() ? next_frame_idx_ + 1 : -1;
     return true;
   }
 
@@ -1368,9 +1373,16 @@ bool FramesDecoderGpu::ReadNextFrameWithoutIndex(uint8_t *data) {
 
   ++next_frame_idx_;
 
-  frame_buffer_[frame_to_return_index].Clear();
+  auto &returned = frame_buffer_[frame_to_return_index];
+  bool returned_has_data = returned.has_data_;
+  returned.Clear();
 
-  if (IsBufferEmpty()) {
+  // The last picture of the stream (the buffer is empty after it, and so is the stream unless the
+  // buffer was empty before it ends), with more frames left: they repeat it. Clear keeps the data.
+  if (IsBufferEmpty() && next_frame_idx_ < NumFrames() && returned_has_data)
+    KeepAsLastFrame(returned.frame_.data());
+
+  if (next_frame_idx_ >= NumFrames()) {
     next_frame_idx_ = -1;
   }
 
