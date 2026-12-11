@@ -13,27 +13,26 @@ Prerequisites
 
 .. _NVIDIA Container Toolkit: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
 
-.. table::
+.. list-table::
+   :widths: 35 65
 
-  +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
-  | Linux x64                                                             |                                                                                        |
-  +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
-  | `Docker <https://docs.docker.com/install/>`_                          | Follow installation guide and manual at the link (version 17.05 or later is required). |
-  +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
-  | `NVIDIA Container Toolkit`_                                          | Follow the installation guide for your Linux distribution.                              |
-  |                                                                       |                                                                                        |
-  |                                                                       |                                                                                        |
-  |                                                                       | Using NVIDIA Container Toolkit is recommended as nvidia-docker2 is deprecated          |
-  |                                                                       | but both are supported.                                                                |
-  |                                                                       |                                                                                        |
-  |                                                                       |                                                                                        |
-  |                                                                       | Required for building DALI TensorFlow Plugin.                                          |
-  +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
-  | `Git LFS <https://git-lfs.com/>`_                                     | Follow installation manual appropriate for your operating system.                      |
-  |                                                                       |                                                                                        |
-  |                                                                       | Note: If Git LFS was installed after cloning the DALI repository, please update        |
-  |                                                                       | submodules to ensure that the binary blobs were downloaded.                            |
-  +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
+   * - Linux x64
+     -
+   * - `Docker <https://docs.docker.com/install/>`_
+     - Follow installation guide and manual at the link (version 17.05 or later is required).
+   * - `NVIDIA Container Toolkit`_
+     - Follow the installation guide for your Linux distribution.
+
+       Using NVIDIA Container Toolkit is recommended as nvidia-docker2 is deprecated
+       but both are supported.
+
+       Required for building DALI TensorFlow Plugin.
+   * - `Git LFS <https://git-lfs.com/>`_
+     - Follow installation manual appropriate for your operating system.
+
+       Note: If Git LFS was installed after cloning the DALI repository, please update
+       submodules to ensure that the binary blobs were downloaded.
+
 
 Building Python Wheel
 ^^^^^^^^^^^^^^^^^^^^^
@@ -125,34 +124,36 @@ DALI checkout before building the dependencies.
 have an *unofficial* option to disable them.
 
 
-.. table::
+.. list-table::
+   :widths: 35 65
+   :header-rows: 1
 
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | Required Component                                                                | Notes                                                                                                           |
-  +===================================================================================+=================================================================================================================+
-  | Linux x64                                                                         |                                                                                                                 |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | `GCC <https://www.gnu.org/software/gcc/>`_                                        |                                                                                                                 |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | `clang <https://apt.llvm.org/>`_                                                  | clang and python-clang bindings are needed for compile time code generation.                                    |
-  |                                                                                   | The easiest way to obtain them is 'pip install clang libclang'                                                  |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | `NVIDIA CUDA <https://developer.nvidia.com/cuda-downloads>`_                      |                                                                                                                 |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | `nvJPEG library <https://developer.nvidia.com/nvjpeg>`_                           | *This can be unofficially disabled. See below.*                                                                 |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | (Optional) `liblmdb <https://github.com/NVIDIA/DALI_deps>`_                       | The currently supported version can be check `**DALI_deps** <https://github.com/NVIDIA/DALI_deps>`_ repository. |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | (Optional) `GPU Direct Storage <https://developer.nvidia.com/gpudirect-storage>`_ | Only libcufile is required for the build process, and the installed header needs to land                        |
-  |                                                                                   | in `/usr/local/cuda/include` directory. For CUDA 11.4 it can be installed as a part of CUDA                     |
-  |                                                                                   | toolkit.                                                                                                        |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | One or more of the following Deep Learning frameworks:                                                                                                                                              |
-  |     * `PaddlePaddle <https://www.paddlepaddle.org.cn/en>`_                                                                                                                                          |
-  |     * `PyTorch <https://pytorch.org>`_                                                                                                                                                              |
-  |     * `TensorFlow <https://www.tensorflow.org>`_                                                                                                                                                    |
-  |     * `JAX <https://github.com/google/jax>`_                                                                                                                                                        |
-  +-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+   * - Required Component
+     - Notes
+   * - Linux x64
+     -
+   * - `GCC <https://www.gnu.org/software/gcc/>`_
+     -
+   * - `clang <https://apt.llvm.org/>`_
+     - clang and python-clang bindings are needed for compile time code generation.
+       The easiest way to obtain them is ``pip install clang libclang``.
+   * - `NVIDIA CUDA <https://developer.nvidia.com/cuda-downloads>`_
+     -
+   * - `nvJPEG library <https://developer.nvidia.com/nvjpeg>`_
+     - *This can be unofficially disabled. See below.*
+   * - (Optional) `liblmdb <https://github.com/NVIDIA/DALI_deps>`_
+     - See the `DALI_deps <https://github.com/NVIDIA/DALI_deps>`__ repository for the
+       supported version.
+   * - (Optional) `GPU Direct Storage <https://developer.nvidia.com/gpudirect-storage>`_
+     - Only libcufile is required for the build process, and the installed header needs to land
+       in ``/usr/local/cuda/include`` directory. For CUDA 11.4 it can be installed as a part of CUDA
+       toolkit.
+   * - One or more of the following deep learning frameworks
+     - * `PaddlePaddle <https://www.paddlepaddle.org.cn/en>`_
+       * `PyTorch <https://pytorch.org>`_
+       * `TensorFlow <https://www.tensorflow.org>`_
+       * `JAX <https://github.com/google/jax>`_
+
 
 .. note::
 
