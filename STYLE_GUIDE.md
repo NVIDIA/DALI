@@ -36,7 +36,7 @@ and introduces ugly code like `foo(&bar)` or `(*buf)[i]`.
 
 We use GTest for most of testing code in DALI. Names of TestSuites should start with a capital letter and end with `Test`.
 Additionally, both suite and case name mustn't contain underscores (`_`).
-For details on the latter, cf. [GTest FAQ](https://github.com/google/googletest/blob/master/googletest/docs/faq.md#why-should-test-suite-names-and-test-names-not-contain-underscore).
+For details on the latter, cf. [GTest FAQ](https://google.github.io/googletest/faq.html#why-should-test-suite-names-and-test-names-not-contain-underscore).
 Examples:
 ```
 TEST(MatTest, IdentityMatrix) {}  // OK
