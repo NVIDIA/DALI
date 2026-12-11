@@ -140,7 +140,9 @@ struct FrameIndex {
    * It is the frame's pts if the demuxer seeks by pts (e.g. MP4, Matroska), and its dts otherwise
    * (e.g. MPEG-TS, which bisects the file on the dts of any packet: with B-frames, a seek to a
    * keyframe's pts lands after the keyframe). For frame 0 before the first keyframe, it is the
-   * lowest of them, for the start of the stream. If unknown, the frame's pts.
+   * lowest of them, for the start of the stream. For an MP4/MOV keyframe where a seek to its own
+   * pts lands early, it can be the pts of a later frame of its GOP (see RecordSeekLandings).
+   * If unknown, the frame's pts.
    */
   int64_t SeekTimestamp(int i) const {
     return index[i].seek_timestamp != AV_NOPTS_VALUE ? index[i].seek_timestamp : index[i].pts;
