@@ -165,7 +165,8 @@ def set_num_threads(n):
     if n is not None:  # otherwise keep cleared
         _global_num_threads = new_count
 
-    for tp in _global_default_thread_pool.values():
+    # Other threads may add pools: list() copies atomically
+    for tp in list(_global_default_thread_pool.values()):
         tp._set_num_threads(new_count)
 
 
