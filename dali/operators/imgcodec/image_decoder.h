@@ -339,13 +339,15 @@ class ImageDecoder : public StatelessOperator<Backend> {
     backends_.clear();
     backends_.reserve(4);
     if (nvimgcodec_device_id != NVIMGCODEC_DEVICE_CPU_ONLY) {
-      backends_.push_back(nvimgcodecBackend_t{
-          NVIMGCODEC_STRUCTURE_TYPE_BACKEND,
-          sizeof(nvimgcodecBackend_t),
-          nullptr,
-          NVIMGCODEC_BACKEND_KIND_HW_GPU_ONLY,
-          {NVIMGCODEC_STRUCTURE_TYPE_BACKEND_PARAMS, sizeof(nvimgcodecBackendParams_t), nullptr,
-           hw_load, NVIMGCODEC_LOAD_HINT_POLICY_FIXED}});
+      if (hw_load > 0) {
+        backends_.push_back(nvimgcodecBackend_t{
+            NVIMGCODEC_STRUCTURE_TYPE_BACKEND,
+            sizeof(nvimgcodecBackend_t),
+            nullptr,
+            NVIMGCODEC_BACKEND_KIND_HW_GPU_ONLY,
+            {NVIMGCODEC_STRUCTURE_TYPE_BACKEND_PARAMS, sizeof(nvimgcodecBackendParams_t), nullptr,
+             hw_load, NVIMGCODEC_LOAD_HINT_POLICY_FIXED}});
+      }
       backends_.push_back(nvimgcodecBackend_t{
           NVIMGCODEC_STRUCTURE_TYPE_BACKEND,
           sizeof(nvimgcodecBackend_t),
