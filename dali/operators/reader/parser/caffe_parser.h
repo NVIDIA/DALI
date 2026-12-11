@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2017-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,10 +15,45 @@
 #ifndef DALI_OPERATORS_READER_PARSER_CAFFE_PARSER_H_
 #define DALI_OPERATORS_READER_PARSER_CAFFE_PARSER_H_
 
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
+
+#include "dali/core/math_util.h"
+#include "dali/core/tensor_shape_print.h"
+#include "dali/pipeline/operator/op_spec.h"
 #include "dali/operators/reader/parser/parser.h"
 #include "dali/operators/reader/parser/caffe.pb.h"
 
 namespace dali {
+
+namespace detail {
+
+inline void ValidateCaffeRawImageSize(int height, int width, int channels,
+                                     uint64_t data_size, std::string_view source_info) {
+  const TensorShape<3> shape{height, width, channels};
+  if (height < 0 || width < 0 || channels < 0) {
+    throw std::runtime_error(make_string("Caffe raw image dimensions must be non-negative, got [",
+                                         shape, "] (height, width, channels). Record: ",
+                                         source_info, "."));
+  }
+  // The product of two 32-bit dimensions fits in Index.
+  Index image_size = 0;
+  if (mul_overflow(image_size, static_cast<Index>(height) * width, channels)) {
+    throw std::runtime_error(make_string("Caffe raw image dimensions [", shape, "] require more ",
+                                         "than ", std::numeric_limits<Index>::max(), " bytes, ",
+                                         "and the payload contains ", data_size, " bytes. Record: ",
+                                         source_info, "."));
+  }
+  if (static_cast<uint64_t>(image_size) != data_size) {
+    throw std::runtime_error(make_string("Caffe raw image dimensions [", shape, "] require ",
+                                         image_size, " bytes, got ", data_size, " bytes. Record: ",
+                                         source_info, "."));
+  }
+}
+
+}  // namespace detail
 
 class CaffeParser : public Parser<Tensor<CPUBackend>> {
  public:
@@ -35,26 +70,24 @@ class CaffeParser : public Parser<Tensor<CPUBackend>> {
                   " (raw data length: ", data.size(), " bytes)."));
 
     if (image_available_) {
-      bool encoded_data = true;
-      int data_size = 0;
+      const bool encoded_data = !datum.has_encoded() || datum.encoded();
+      const auto &image_data = datum.data();
+      const size_t data_size = image_data.size();
+      const auto source_info = data.GetSourceInfo();
       auto& image = ws->Output<CPUBackend>(out_tensors);
-      if (datum.has_encoded() && !datum.encoded()) {
-        encoded_data = false;
-      }
-      if (datum.has_data()) {
-        data_size = datum.data().size();
-      }
-      // copy image
       if (encoded_data) {
         image.Resize({static_cast<Index>(data_size)}, DALI_UINT8);
       } else {
-        DALI_ENFORCE(datum.height() * datum.width() * datum.channels() == data_size,
-                    "The content size of the raw image in LMDB caffe entry doesn't"
-                    " match its dimensions");
-        image.Resize({datum.height(), datum.width(), datum.channels()}, DALI_UINT8);
+        const auto height = datum.height();
+        const auto width = datum.width();
+        const auto channels = datum.channels();
+        detail::ValidateCaffeRawImageSize(height, width, channels, data_size, source_info);
+        image.Resize({height, width, channels}, DALI_UINT8);
       }
-      std::memcpy(image.mutable_data<uint8_t>(), datum.data().data(), data_size * sizeof(uint8_t));
-      image.SetSourceInfo(data.GetSourceInfo());
+      if (data_size > 0) {
+        std::memcpy(image.mutable_data<uint8_t>(), image_data.data(), data_size);
+      }
+      image.SetSourceInfo(source_info);
       out_tensors++;
     }
 

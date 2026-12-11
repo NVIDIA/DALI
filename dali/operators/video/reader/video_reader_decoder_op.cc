@@ -42,6 +42,7 @@
 #include "dali/core/cuda_stream_pool.h"
 #include "dali/core/device_guard.h"
 #include "dali/core/exec/thread_pool_base.h"
+#include "dali/core/math_util.h"
 #include "dali/core/nvtx.h"
 #include "dali/core/small_vector.h"
 #include "dali/core/span.h"
@@ -370,7 +371,7 @@ class VideoLoaderDecoder : public Loader<Backend, Sample, true> {
       // default step would wrap to 0 or a negative value and the sample loop in
       // PrepareMetadataImpl would never terminate.
       int full_seq_stride;
-      const bool overflow = __builtin_mul_overflow(stride_, sequence_len_, &full_seq_stride);
+      const bool overflow = mul_overflow(full_seq_stride, stride_, sequence_len_);
       DALI_ENFORCE(!overflow,
                    make_string("stride * sequence_length must not exceed ",
                                std::numeric_limits<int>::max(), ", got ", stride_, " * ",

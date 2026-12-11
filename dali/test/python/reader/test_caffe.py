@@ -201,23 +201,45 @@ def _tensor_protos_bytes_image_byte_data_size_mismatch():
     return bytes([0x0A, len(img_tp)]) + img_tp + bytes([0x0A, len(label_tp)]) + label_tp
 
 
-def _create_c2_lmdb_with_bytes(serialized_tensor_protos):
-    """Create a temp Caffe2 LMDB dir with one key-value. Returns path to the dir."""
+def _create_lmdb_with_bytes(record):
+    """Create a temporary LMDB directory containing one record."""
     try:
         import lmdb
     except ImportError:
-        raise SkipTest("lmdb package required for Caffe2 parser negative tests")
-    tmp_dir = tempfile.TemporaryDirectory(prefix="dali_c2lmdb_")
+        raise SkipTest("lmdb package required for Caffe and Caffe2 parser tests")
+    tmp_dir = tempfile.TemporaryDirectory(prefix="dali_lmdb_")
     env = lmdb.open(tmp_dir.name, map_size=1024 * 1024, subdir=True)
     with env.begin(write=True) as txn:
-        txn.put(b"00000000", serialized_tensor_protos)
+        txn.put(b"00000000", record)
     env.close()
     return tmp_dir
 
 
+def _raw_caffe_record(height, image):
+    # Datum fields: channels=1, height, width=2, data, encoded=false.
+    return bytes([0x08, 1, 0x10, height, 0x18, 2]) + _bytes_field(4, image) + b"\x38\x00"
+
+
+@params((2, b"abcd"), (0, b""))
+def test_caffe_reader_valid_raw_image(height, image):
+    with _create_lmdb_with_bytes(_raw_caffe_record(height, image)) as path:
+        pipe = caffe_pipe(fn.readers.caffe, path, device_id=None, batch_size=1)
+        data, _ = pipe.run()
+        expected = np.frombuffer(image, dtype=np.uint8).reshape(height, 2, 1)
+        assert_array_equal(data[0].as_array(copy=True), expected)
+
+
+@params((2, b"abc", "require 4 bytes, got 3 bytes."))
+def test_caffe_reader_rejects_raw_image_size_mismatch(height, image, diagnostic):
+    with _create_lmdb_with_bytes(_raw_caffe_record(height, image)) as path:
+        pipe = caffe_pipe(fn.readers.caffe, path, device_id=None, batch_size=1)
+        with assert_raises(RuntimeError, glob=f"*{diagnostic} Record: {path} at key 00000000.*"):
+            pipe.run()
+
+
 def test_caffe2_parser_label_index_out_of_bounds_sparse():
     data = _tensor_protos_bytes_label_indices_out_of_bounds()
-    tmp_dir = _create_c2_lmdb_with_bytes(data)
+    tmp_dir = _create_lmdb_with_bytes(data)
 
     @pipeline_def(batch_size=1, device_id=0, num_threads=1)
     def pipe():
@@ -237,7 +259,7 @@ def test_caffe2_parser_label_index_out_of_bounds_sparse():
 
 def test_caffe2_parser_label_index_out_of_bounds_weighted_sparse():
     data = _tensor_protos_bytes_label_weighted_indices_out_of_bounds()
-    tmp_dir = _create_c2_lmdb_with_bytes(data)
+    tmp_dir = _create_lmdb_with_bytes(data)
 
     @pipeline_def(batch_size=1, device_id=0, num_threads=1)
     def pipe():
@@ -257,7 +279,7 @@ def test_caffe2_parser_label_index_out_of_bounds_weighted_sparse():
 
 def test_caffe2_parser_image_byte_data_size_mismatch():
     data = _tensor_protos_bytes_image_byte_data_size_mismatch()
-    tmp_dir = _create_c2_lmdb_with_bytes(data)
+    tmp_dir = _create_lmdb_with_bytes(data)
 
     @pipeline_def(batch_size=1, device_id=0, num_threads=1)
     def pipe():
@@ -290,7 +312,7 @@ _label = b"\x10\x02" + _bytes_field(4, b"\x00")
 
 
 def _run_caffe2(record, **kwargs):
-    with _create_c2_lmdb_with_bytes(record) as path:
+    with _create_lmdb_with_bytes(record) as path:
 
         @pipeline_def(batch_size=1, device_id=None, num_threads=1)
         def pipe():
