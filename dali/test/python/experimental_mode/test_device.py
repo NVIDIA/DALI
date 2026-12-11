@@ -12,8 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import multiprocessing
+
+import numpy as np
 import nvidia.dali.experimental.dynamic as ndd
 import nvidia.dali.backend as _backend
+from nvidia.dali.backend_impl import _DisableCUDA
 from nose_utils import SkipTest, assert_raises, attr
 from nose2.tools import params
 
@@ -121,3 +125,36 @@ def test_ctx_vs_input_device_id_mismatch(batch):
         with assert_raises(RuntimeError, glob="not the device associated with*EvalContext"):
             with ndd.Device("gpu:0"):
                 (x + y).evaluate()
+
+
+def test_cpu_ops_in_fork_of_gpu_process():
+    if _backend.GetCUDADeviceCount() == 0:
+        raise SkipTest("At least 1 device needed for the test")
+
+    ndd.tensor([1.0], device="gpu").evaluate()
+
+    def child():
+        assert _backend.GetCUDADeviceCount() == 0
+        np.testing.assert_array_equal(ndd.tensor([1.0]) + 1, [2.0])
+        with assert_raises(RuntimeError, glob="*initialization error*"):
+            ndd.tensor([1.0], device="gpu")
+
+    process = multiprocessing.get_context("fork").Process(target=child)
+    process.start()
+    process.join()
+    assert process.exitcode == 0
+
+
+def _run_with_cuda_disabled():
+    _DisableCUDA("disabled by the test")
+    assert _backend.GetCUDADeviceCount() == 0
+    np.testing.assert_array_equal(ndd.tensor([1.0]) + 1, [2.0])
+    with assert_raises(RuntimeError, glob="disabled by the test"):
+        ndd.tensor([1.0], device="gpu")
+
+
+def test_disabled_cuda():
+    process = multiprocessing.get_context("spawn").Process(target=_run_with_cuda_disabled)
+    process.start()
+    process.join()
+    assert process.exitcode == 0

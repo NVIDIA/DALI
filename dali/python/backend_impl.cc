@@ -20,6 +20,7 @@
 #include <sstream>
 #include <cstring>
 #include "dali/core/common.h"
+#include "dali/core/cuda_availability.h"
 #include "dali/core/cuda_utils.h"
 #include "dali/core/span.h"
 #include "dali/core/device_guard.h"
@@ -2271,6 +2272,12 @@ TFValue ConvertTFRecordDefaultValue(TFFeatureType type, py::object val) {
 }
 #endif  // DALI_BUILD_PROTO3
 
+static void ThrowIfCUDAUnavailable() {
+  if (const char *reason = CUDAUnavailableReason()) {
+    throw std::runtime_error(reason);
+  }
+}
+
 void ExposeBufferPolicyFunctions(py::module &m) {
   m.def("SetHostBufferShrinkThreshold", [](double ratio) {
     if (ratio < 0 || ratio > 1)
@@ -2312,18 +2319,14 @@ void ExposeBufferPolicyFunctions(py::module &m) {
   m.def("GetHostBufferGrowthFactor", Buffer<CPUBackend>::GetGrowthFactor);
   m.def("GetDeviceBufferGrowthFactor", Buffer<GPUBackend>::GetGrowthFactor);
   m.def("RestrictPinnedMemUsage", RestrictPinnedMemUsage);
-  m.def("GetCUDADeviceCount", []() {
-    int count = 0;
-    auto err = cudaGetDeviceCount(&count);
-    if (err == cudaErrorNoDevice || err == cudaErrorInsufficientDriver)
-      return 0;
-    CUDA_CALL(err);
-    return count;
-  });
+  m.def("GetCUDADeviceCount", CUDADeviceCount);
+  m.def("_DisableCUDA", DisableCUDA, "reason"_a);
   m.def("SetCUDACurrentDevice", [](int device_id) {
+    ThrowIfCUDAUnavailable();
     CUDA_CALL(cudaSetDevice(device_id));
   });
   m.def("GetCUDACurrentDevice", []() {
+    ThrowIfCUDAUnavailable();
     int device_id = 0;
     CUDA_CALL(cudaGetDevice(&device_id));
     return device_id;
