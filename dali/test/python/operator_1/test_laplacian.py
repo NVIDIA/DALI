@@ -17,7 +17,6 @@ import nvidia.dali.types as types
 import nvidia.dali.fn as fn
 
 import numpy as np
-import cv2
 from scipy.ndimage import convolve1d, filters as sp_filters
 import os
 from nose_utils import assert_raises, attr
@@ -53,6 +52,8 @@ def to_batch(tl, batch_size):
 # the middle cell, gives sum of separable convolution kernels used to compute
 # the partial derivatives, i.e. sum of the products of 1D convolution windows.
 def _test_kernels(device, num_dims, smoothing, normalize):
+    import cv2
+
     batch_size = (max_window_size + 2 - min_window_size) // 2
 
     def get_inputs():
@@ -123,6 +124,7 @@ def _test_kernels(device, num_dims, smoothing, normalize):
     )
 
 
+@attr("cv2")
 def test_kernels():
     for device in ["cpu", "gpu"]:
         for num_dims in [1, 2, 3]:
@@ -159,6 +161,8 @@ def laplacian_pipe(device, window_size, in_type, out_type, normalize, grayscale)
 
 
 def laplacian_cv(imgs, window_size, in_type, out_type, scale, grayscale):
+    import cv2
+
     if out_type == types.UINT8 or (out_type is None and in_type == types.UINT8):
         ddepth = cv2.CV_8U
     else:
@@ -217,6 +221,7 @@ def _test_vs_open_cv(device, batch_size, window_size, in_type, out_type, normali
         )
 
 
+@attr("cv2")
 def test_vs_open_cv():
     batch_size = 10
     for device in ["cpu", "gpu"]:
@@ -239,7 +244,7 @@ def test_vs_open_cv():
                 )
 
 
-@attr("slow")
+@attr("slow", "cv2")
 def slow_test_vs_open_cv():
     batch_size = 10
     for device in ["cpu", "gpu"]:
@@ -332,6 +337,8 @@ def spread_values(out, axes):
 
 
 def get_windows(window_sizes):
+    import cv2
+
     axes = len(window_sizes)
     d_windows = {window_sizes[i][i]: None for i in range(axes)}
     s_windows = {window_sizes[i][j]: None for i in range(axes) for j in range(axes) if i != j}
@@ -505,6 +512,7 @@ def check_per_sample_laplacian(
         )
 
 
+@attr("cv2")
 def test_per_sample_laplacian():
     batch_size = 10
     for device in ["cpu", "gpu"]:
@@ -527,7 +535,7 @@ def test_per_sample_laplacian():
                         )
 
 
-@attr("slow")
+@attr("slow", "cv2")
 def slow_test_per_sample_laplacian():
     batch_size = 10
     for device in ["cpu", "gpu"]:
@@ -624,7 +632,7 @@ def check_fixed_param_laplacian(
         )
 
 
-@attr("slow")
+@attr("slow", "cv2")
 def slow_test_fixed_params_laplacian():
     batch_size = 10
     window_size_cases = {

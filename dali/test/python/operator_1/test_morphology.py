@@ -14,11 +14,11 @@
 
 import nvidia.dali as dali
 import nvidia.dali.fn as fn
-import cv2
 import numpy as np
 import multiprocessing as mp
 import test_utils
 from nose2.tools import params
+from nose_utils import attr
 
 NUM_THREADS = mp.cpu_count()
 DEV_ID = 0
@@ -26,6 +26,8 @@ SEED = 134
 
 
 def ocv_border_mode(border_mode):
+    import cv2
+
     if border_mode == "constant":
         return cv2.BORDER_CONSTANT
     elif border_mode == "replicate":
@@ -41,6 +43,8 @@ def ocv_border_mode(border_mode):
 
 
 def cv2_morph(dst, img, ksize, anchor, layout, border_mode, morph_type):
+    import cv2
+
     morph = cv2.dilate if morph_type == "dilate" else cv2.erode
     struct_element = cv2.getStructuringElement(cv2.MORPH_RECT, ksize)
 
@@ -122,6 +126,7 @@ def anchor_src(bs, seed):
         yield anchor
 
 
+@attr("cv2")
 @params(
     ("dilate", 32, "HWC", np.uint8, 3, 9, "constant"),
     ("dilate", 32, "CHW", np.float32, 1, 4, "constant"),

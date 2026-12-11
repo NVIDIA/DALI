@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import cv2
 import numpy as np
 from scipy.signal import convolve2d
 
@@ -182,6 +181,8 @@ def debayer_bilinear_npp_pattern_seq(seq, patterns):
 
 def debayer_opencv(img: np.ndarray, pattern: BayerPattern, algorithm: str):
     """Debayer image with OpenCV."""
+    import cv2
+
     if pattern is not BayerPattern.BGGR:
         raise NotImplementedError("Only BGGR pattern is supported by at the moment.")
     if algorithm == "bilinear_ocv":
