@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import cv2
 import functools
 import math
 import numpy as np
@@ -26,6 +25,7 @@ from test_utils import check_batch, get_dali_extra_path, as_array
 from nose2.tools import params
 
 import PIL.Image
+from nose_utils import attr
 
 try:
     from PIL.Image.Resampling import NEAREST, BILINEAR, BICUBIC, LANCZOS
@@ -63,6 +63,8 @@ class random_3d_loader:
         return [self.get_one() for _ in range(self.batch_size)]
 
     def get_one(self):
+        import cv2
+
         idx = self.get_index()
         dir = self.dirs[idx]
 
@@ -636,6 +638,7 @@ def test_2D_gpu():
         yield (f, *args)
 
 
+@attr("cv2")
 def test_3D_gpu():
     for f, *args in _tests(3, "gpu"):
         yield (f, *args)
@@ -646,6 +649,7 @@ def test_2D_cpu():
         yield (f, *args)
 
 
+@attr("cv2")
 def test_3D_cpu():
     for f, *args in _tests(3, "cpu"):
         yield (f, *args)
@@ -656,6 +660,7 @@ def test_2D_cvcuda():
         yield (f, *args)
 
 
+@attr("cv2")
 def test_3D_cvcuda():
     for f, *args in _tests(3, "cvcuda"):
         yield (f, *args)
@@ -746,6 +751,7 @@ def _test_stitching(backend, dim, channel_first, dtype, interp):
         check_batch(tiled, whole, batch_size, 1e-4, max_err, compare_layouts=False)
 
 
+@attr("cv2")
 def test_stitching():
     for backend in ["cpu", "gpu", "cvcuda"]:
         for dim in [3]:
@@ -799,6 +805,7 @@ def _test_empty_input(dim, backend):
                 assert np.prod(out_with_empty[i].as_array().shape) == 0
 
 
+@attr("cv2")
 def test_empty_input():
     for backend in ["cpu", "gpu", "cvcuda"]:
         for dim in [2, 3]:
@@ -827,6 +834,7 @@ def _test_very_small_output(dim, backend):
             assert t.shape() == ref_size
 
 
+@attr("cv2")
 def test_very_small_output():
     for backend in ["cpu", "gpu", "cvcuda"]:
         for dim in [2, 3]:

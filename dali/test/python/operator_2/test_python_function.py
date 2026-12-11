@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import cv2
 import glob
 import numpy
 from nvidia.dali import pipeline_def
@@ -298,8 +297,8 @@ def test_python_operator_rotate():
         (dali_output,) = dali_rotate.run()
         for i in range(len(numpy_output)):
             if not numpy.array_equal(numpy_output[i], dali_output[i]):
-                cv2.imwrite("numpy.png", numpy_output[i].as_array())
-                cv2.imwrite("dali.png", dali_output[i].as_array())
+                Image.fromarray(numpy_output[i].as_array()).save("numpy.png")
+                Image.fromarray(dali_output[i].as_array()).save("dali.png")
                 assert numpy.array_equal(numpy_output[i], dali_output[i])
 
 

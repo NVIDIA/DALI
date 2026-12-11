@@ -18,9 +18,8 @@ import nvidia.dali.ops as ops
 import nvidia.dali.types as types
 import numpy as np
 import os
-import cv2
 from test_slice import to_cv_border_type
-from nose_utils import assert_raises
+from nose_utils import assert_raises, attr
 from test_utils import as_array
 from test_utils import compare_pipelines
 from test_utils import RandomDataIterator
@@ -758,12 +757,15 @@ def test_crop_rounding(device, rounding):
         np.testing.assert_array_equal(data[5:16, :, :], cropped[:, 1:9, :])
 
 
+@attr("cv2")
 @cartesian_params(
     ("cpu", "gpu"),
     ("HWC", "CHW"),
     ("constant", "const", "pad", "clamp", "edge", "reflect", "reflect_1001", "reflect_101", "wrap"),
 )
 def test_border_modes(device, layout, out_of_bounds_policy):
+    import cv2
+
     @pipeline_def(batch_size=1, num_threads=4, device_id=0, seed=1234)
     def make_pipe():
         file, _ = fn.readers.file(

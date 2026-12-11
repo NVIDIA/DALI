@@ -19,7 +19,7 @@ from random import shuffle
 import numpy as np
 from test_utils import as_array
 import os
-import cv2
+from nose_utils import attr
 
 test_data_root = os.environ["DALI_EXTRA_PATH"]
 images_dir = os.path.join(test_data_root, "db", "single", "tiff")
@@ -49,6 +49,8 @@ class InputImagesIter(object):
         shuffle(self.files)
 
     def _load_next(self):
+        import cv2
+
         in_img = None
         # Skip input image if format isn't supported by OpenCV
         while in_img is None:
@@ -64,6 +66,8 @@ class InputImagesIter(object):
         return self
 
     def __next__(self):
+        import cv2
+
         first = self._load_next()
         seq = [first]
         for _ in range(self.sequence_length):
@@ -75,6 +79,8 @@ class InputImagesIter(object):
 
 
 def _compare_to_cv_distortion(in_img, out_img, q, no):
+    import cv2
+
     bgr = cv2.cvtColor(in_img, cv2.COLOR_RGB2BGR)
     encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), q]
     _, encoded_img = cv2.imencode(".jpg", bgr, params=encode_params)
@@ -131,6 +137,7 @@ def _testimpl_jpeg_compression_distortion(batch_size, device, quality, layout):
                 _compare_to_cv_distortion(in_tensor, out_tensor, q, (i, 0))
 
 
+@attr("cv2")
 def test_jpeg_compression_distortion():
     for batch_size in [1, 15]:
         for device in ["cpu", "gpu"]:
@@ -170,6 +177,7 @@ def _testimpl_jpeg_compression_distortion_sequence(batch_size, device, seq_len, 
                 np.testing.assert_array_equal(out_data1, out_data2)
 
 
+@attr("cv2")
 def test_jpeg_compression_distortion_sequence():
     seq_len = 10
     for batch_size in [1, 15]:

@@ -20,9 +20,9 @@ import nvidia.dali.types as types
 import nvidia.dali as dali
 import numpy as np
 import os
-import cv2
 from test_utils import compare_pipelines
 from test_utils import get_dali_extra_path
+from nose_utils import attr
 
 test_data_root = get_dali_extra_path()
 caffe_db_folder = os.path.join(test_data_root, "db", "lmdb")
@@ -81,6 +81,8 @@ class WaterPipeline(Pipeline):
 
 
 def python_water(img, phase_y, phase_x, freq_x, freq_y, ampl_x, ampl_y):
+    import cv2
+
     nh, nw = img.shape[:2]
     img_x = np.zeros((nh, nw), np.float32)
     img_y = np.zeros((nh, nw), np.float32)
@@ -206,6 +208,7 @@ def check_water_vs_cv(device, batch_size, niter, dtype, prime_size):
     )
 
 
+@attr("cv2")
 def test_water_vs_cv():
     niter = 3
     for device in ["cpu", "gpu"]:

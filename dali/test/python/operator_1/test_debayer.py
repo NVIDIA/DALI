@@ -29,7 +29,7 @@ from debayer_test_utils import (
     rgb2bayer_seq,
 )
 from nose2.tools import cartesian_params, params
-from nose_utils import assert_raises
+from nose_utils import assert_raises, attr
 from nvidia.dali import fn, pipeline_def, types
 from test_utils import get_dali_extra_path
 
@@ -234,6 +234,7 @@ class DebayerTest(unittest.TestCase):
                 else:
                     assert compare_image_equality(img_debayered, baseline)
 
+    @attr("cv2")
     @cartesian_params(
         ("bilinear_ocv", "edgeaware_ocv", "vng_ocv", "gray_ocv"),
         (np.uint8, np.uint16),

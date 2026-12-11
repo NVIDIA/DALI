@@ -15,7 +15,6 @@
 import nvidia.dali.fn as fn
 from nvidia.dali import pipeline_def
 import numpy as np
-import cv2
 import av
 import io
 import struct
@@ -501,6 +500,8 @@ def compare_videos(reference, actual):
     try:
         np.testing.assert_array_equal(reference, actual)
     except AssertionError:
+        import cv2
+
         # Save frames as PNG files for debugging
         print("Videos don't match - saving frames as PNG files for debugging...")
         for i, (ref_frame, act_frame) in enumerate(zip(reference, actual)):
@@ -519,6 +520,8 @@ def video_decoder_pipeline(source, device="cpu", module=fn.experimental):
 
 
 def video_length(filename):
+    import cv2
+
     cap = cv2.VideoCapture(filename)
     return int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
@@ -566,6 +569,7 @@ def ref_iter(epochs=1, device="cpu"):
             yield np.array(output[0])
 
 
+@attr("cv2")
 @params(("mixed", fn.experimental), ("mixed", fn))
 def test_video_decoder(device, module):
     skip_if_m60()
@@ -578,8 +582,11 @@ def test_video_decoder(device, module):
         assert np.array_equal(seq, ref_seq)
 
 
+@attr("cv2")
 @params(("video.mp4", "0001.png"), ("video_vp9.mp4", "0001_vp9.png"))
 def test_full_range_video(filename, reference):
+    import cv2
+
     skip_if_m60()
 
     @pipeline_def
@@ -606,12 +613,15 @@ def test_full_range_video(filename, reference):
     assert np.mean(absdiff) < 2
 
 
+@attr("cv2")
 @params(
     ("gpu", ("video.mp4", "0001.png")),
     ("gpu", ("video_vp9.mp4", "0001_vp9.png")),
     ("cpu", ("video_vp9.mp4", "0001_vp9.png")),
 )
 def test_full_range_video_experimental(device, video):
+    import cv2
+
     skip_if_m60()
     filename, reference = video
 
@@ -679,6 +689,8 @@ def color_matrix_data_dir():
 
 def check_color_matrix_frame(frame, name):
     """Checks a decoded frame of the clip `name` of db/video/color_matrix against ffmpeg's decode"""
+    import cv2
+
     ref_path = os.path.join(color_matrix_data_dir(), f"{name}_ref.png")
     ref = cv2.cvtColor(cv2.imread(ref_path), cv2.COLOR_BGR2RGB)
     assert frame.shape == ref.shape
@@ -687,6 +699,7 @@ def check_color_matrix_frame(frame, name):
     assert np.mean(np.abs(frame.astype(int) - ref.astype(int))) < 2
 
 
+@attr("cv2")
 @params("bt709_limited_1080p_vp9")
 def test_color_matrix_bt709_cpu(name):
     # The streams are tagged as BT.709 (limited range). The references are what ffmpeg decodes,
@@ -705,6 +718,7 @@ def test_color_matrix_bt709_cpu(name):
     check_color_matrix_frame(out.as_array()[0, 0], name)
 
 
+@attr("cv2")
 @params(
     "bt709_limited_1080p",
     "bt709_limited_1080p_vp9",
@@ -817,6 +831,7 @@ def write_matroska_without_color_and_frame_count(src, dst):
         f.write(ebml_header + segment)
 
 
+@attr("cv2")
 def test_color_matrix_bt709_gpu_matroska_without_color_tags():
     # Matroska files often have neither color tags nor the number of frames. The matrix of this
     # clip is then only in the H.264 stream (SPS), and the decoder has to take it from there. As
@@ -1338,6 +1353,8 @@ def compare_frames(frame, ref_frame, frame_idx, diff_step=2, threshold=0.03):
     total_pixels = frame.size
     # More than 3% of the pixels differ in more than 2 steps
     if diff_pixels / total_pixels > threshold:
+        import cv2
+
         # Save the mismatched frames for inspection
         frame_bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
         ref_frame_bgr = cv2.cvtColor(ref_frame, cv2.COLOR_RGB2BGR)
@@ -2010,6 +2027,8 @@ def yuv420_to_rgb_bt601(y, u, v):
 
     The offsets are the exact 8-bit ones (16 for Y, 128 for Cb and Cr): the decoder normalizes the
     8-bit samples by 256 so that 1/16 and 1/2 are 16 and 128 levels."""
+    import cv2
+
     size = (y.shape[1], y.shape[0])
     u = cv2.resize(u, size, interpolation=cv2.INTER_LINEAR)
     v = cv2.resize(v, size, interpolation=cv2.INTER_LINEAR)
@@ -2099,6 +2118,7 @@ def test_non_idr_keyframes_fixture(codec):
     assert colorspace != AVCOL_SPC_BT709, f"{codec}: the test clip is tagged as BT.709"
 
 
+@attr("cv2")
 @params(*non_idr_codecs)
 def test_non_idr_keyframes_sequential_decoding(codec):
     """Decoding the stream in order gives all the frames, as decoded by FFmpeg"""

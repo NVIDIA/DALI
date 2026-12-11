@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import cv2
 import numpy as np
 import math
 import os
@@ -31,6 +30,7 @@ from sequences_test_utils import (
     get_video_input_cases,
     sequence_suite_helper,
 )
+from nose_utils import attr
 
 test_data_root = os.environ["DALI_EXTRA_PATH"]
 caffe_db_folder = os.path.join(test_data_root, "db", "lmdb")
@@ -124,6 +124,8 @@ def ToCVMatrix(matrix):
 
 
 def CVRotate(output_type, input_type, fixed_size):
+    import cv2
+
     def warp_fn(img, angle):
         in_size = img.shape[0:2]
         angle = math.radians(angle)
@@ -256,11 +258,13 @@ def run_cases(backend1, backend2, epsilon):
             yield run_case, backend1, backend2, batch_size, otype, itype, output_size
 
 
+@attr("cv2")
 def test_gpu_vs_cv():
     for test in run_cases("gpu", "cv", 8):
         yield test
 
 
+@attr("cv2")
 def test_cpu_vs_cv():
     for test in run_cases("cpu", "cv", 8):
         yield test
