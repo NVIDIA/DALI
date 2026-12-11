@@ -752,8 +752,10 @@ def test_video_reader(
     )
 
 
-# simplified case of test_video_reader suite
+# simplified case of test_video_reader suite, for the legacy operator and its experimental
+# counterpart (GPU only, as the legacy one)
 @cartesian_params(
+    ("readers.video_resize", "experimental.readers.video_resize"),
     (2,),
     (1, 3),
     (0, 3),
@@ -782,8 +784,11 @@ def test_video_reader(
     ),
     (VideoConfig(sequence_length=3, stride=1, step=-1),),
 )
-@reader_signed_off("readers.video_resize", "video_reader_resize")
+@reader_signed_off(
+    "readers.video_resize", "video_reader_resize", "experimental.readers.video_resize"
+)
 def test_video_reader_resize_reader(
+    reader,
     num_epochs,
     batch_size,
     iters_into_epoch,
@@ -792,22 +797,31 @@ def test_video_reader_resize_reader(
 ):
     files = [os.path.join(get_dali_extra_path(), f"db/video/small/small{i}.mp4") for i in range(5)]
 
+    if reader == "readers.video_resize":
+        reader_fn = fn.readers.video_resize
+        legacy_args = dict(
+            normalized=True,
+            file_list_frame_num=True,
+            file_list_include_preceding_frame=False,
+        )
+    else:
+        reader_fn = fn.experimental.readers.video_resize
+        legacy_args = {}
+
     check_reader_checkpointing(
-        fn.readers.video_resize,
+        reader_fn,
         num_epochs,
         batch_size,
         iters_into_epoch,
         device="gpu",
         filenames=files,
         labels=list(range(len(files))),
-        normalized=True,
         random_shuffle=config.random_shuffle,
         image_type=types.RGB,
         dtype=types.FLOAT,
         enable_frame_num=True,
         enable_timestamps=True,
-        file_list_frame_num=True,
-        file_list_include_preceding_frame=False,
+        **legacy_args,
         num_shards=config.num_shards,
         shard_id=config.shard_id,
         stick_to_shard=config.stick_to_shard,
