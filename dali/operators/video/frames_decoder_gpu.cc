@@ -1152,9 +1152,9 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   current_copy_to_output_ = copy_to_output;
   current_frame_output_ = data;
   // Nothing returned for this frame yet: the read may reach the end of the stream before it sends
-  // a packet (which resets it), e.g. for a frame without a picture after the last one
-  if (labels_from_parser_)
-    frame_returned_ = false;
+  // a packet (which resets it), e.g. for a frame without a picture after the last one, or after a
+  // frame that came when the previous read drained the decoder at the end of the stream
+  frame_returned_ = false;
 
   while (next_frame_idx_ < NumFrames()) {
     int ret = av_read_frame(ctx_, packet_);
@@ -1181,9 +1181,10 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   // At this point we've hit EOF but might have frames still in the pipeline: packets whose
   // pictures were not decoded yet, or pictures that were decoded but are not displayed yet (the
   // display delay: e.g. the last picture of a VP9 stream, decoded while its packet was parsed)
-  DALI_ENFORCE(!piped_pts_.empty() ||
-               std::find(surface_to_display_.begin(), surface_to_display_.end(), true) !=
-                   surface_to_display_.end());
+  if (piped_pts_.empty() &&
+      std::find(surface_to_display_.begin(), surface_to_display_.end(), true) ==
+          surface_to_display_.end())
+    ThrowNoPicture();
 
   SendLastPacket();
 
@@ -1192,12 +1193,21 @@ bool FramesDecoderGpu::ReadNextFrameWithIndex(uint8_t *data) {
   if (labels_from_parser_ && !frame_returned_)
     RepeatLastFrame(current_copy_to_output_ ? current_frame_output_ : nullptr);
 
-  // Check if we got the frame we wanted during SendLastPacket
-  if (frame_returned_) {
-    next_frame_idx_ = next_frame_idx_ == NumFrames() - 1 ? -1 : next_frame_idx_ + 1;
-    return true;
-  }
+  // The frame wanted, if it came during SendLastPacket
+  if (!frame_returned_)
+    ThrowNoPicture();
+  next_frame_idx_ = next_frame_idx_ == NumFrames() - 1 ? -1 : next_frame_idx_ + 1;
   return true;
+}
+
+void FramesDecoderGpu::ThrowNoPicture() {
+  bool in_index = next_frame_idx_ >= 0 && next_frame_idx_ < NumFrames();
+  throw std::runtime_error(make_string(
+      "Frame ", next_frame_idx_, " (pts ", in_index ? index_[next_frame_idx_].pts : AV_NOPTS_VALUE,
+      ") of \"", Filename(), "\" was not decoded: the decoder reached the end of the stream "
+      "without a picture for it. The stream may be corrupted, or it does not start at a picture "
+      "that decoding can start from (an IDR picture in H.264, an IRAP picture in HEVC): "
+      "re-encode it, or cut it at such a picture."));
 }
 
 void FramesDecoderGpu::ParseVideoData(CUVIDSOURCEDATAPACKET *packet) {
