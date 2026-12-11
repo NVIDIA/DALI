@@ -311,9 +311,13 @@ struct vec : vec_base<N, T> {
   /// @brief Calculates the sum of squares of components.
   template <typename R = decltype(detail::square(T()))>
   DALI_HOST_DEV DALI_FORCEINLINE constexpr R length_square() const {
-    R ret = detail::square(v[0]);
+    // Intermediate type - if the caller requests a higher precision, then the squaring should
+    // happen already in the higher precision.
+    using U = std::conditional_t<
+      is_fp_or_half<T>::value && is_fp_or_half<R>::value && (sizeof(R) > sizeof(T)), R, T>;
+    R ret = detail::square(U(v[0]));
     for (int i = 1; i < N; i++)
-      ret += detail::square(v[i]);
+      ret += detail::square(U(v[i]));
     return ret;
   }
 

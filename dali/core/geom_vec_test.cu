@@ -188,6 +188,8 @@ TEST(Vec, LengthPrecision) {
   EXPECT_EQ(ivec2(3, 4).length(), 5.0);
   EXPECT_EQ(i64vec2(16777217, 0).length(), 16777217.0);
   EXPECT_EQ(vec2(1, 1).length<double>(), 1.4142135623730951);
+  // the components are exact in float, but their squares aren't - they must be squared in double
+  EXPECT_EQ(vec2(15000003, 20000004).length<double>(), 25000005.0);
   EXPECT_EQ(f16vec2(3, 4).length(), 5.0f);
   // these would overflow in 32-bit arithmetic
   EXPECT_EQ(i16vec2(-32768, -32768).length_square(), 2147483648);
@@ -205,6 +207,8 @@ DEVICE_TEST(Dev_Vec, LengthPrecision, 1, 1) {
   DEV_EXPECT_EQ(ivec2(3, 4).length(), 5.0);
   DEV_EXPECT_EQ(i64vec2(16777217, 0).length(), 16777217.0);
   DEV_EXPECT_EQ(vec2(1, 1).length<double>(), 1.4142135623730951);
+  // the components are exact in float, but their squares aren't - they must be squared in double
+  DEV_EXPECT_EQ(vec2(15000003, 20000004).length<double>(), 25000005.0);
   DEV_EXPECT_EQ(f16vec2(3, 4).length(), 5.0f);
   // these would overflow in 32-bit arithmetic
   DEV_EXPECT_EQ(i16vec2(-32768, -32768).length_square(), 2147483648);
