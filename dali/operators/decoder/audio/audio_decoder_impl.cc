@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include "dali/operators/decoder/audio/audio_decoder_impl.h"
+#include "dali/core/convert.h"
 #include "dali/kernels/signal/downmixing.h"
 
 namespace dali {
@@ -42,9 +44,7 @@ std::pair<int64_t, int64_t> ProcessOffsetAndLength(const AudioMetadata &meta,
   int64_t length = meta.length - offset;
   if (length_sec >= 0.0) {
     double length_samples = length_sec * meta.sample_rate;
-    // Clip before converting to int64_t, so even very large durations are safe.
-    if (length_samples < length)
-      length = static_cast<int64_t>(length_samples);
+    length = std::min(length, dali::clamp<int64_t>(length_samples));
   }
   return {offset, length};
 }

@@ -86,6 +86,12 @@ TEST(AudioDecoderImplTest, ClipOffsetAndLength) {
   AudioMetadata long_meta{int64_t{1} << 62, 1, 1};
   EXPECT_EQ(std::make_pair(int64_t{1} << 61, int64_t{1} << 61),
             ProcessOffsetAndLength(long_meta, 0x1p61, 0x1p63 - 1024));
+
+  // The available sample count rounds down to the requested count as a double.
+  constexpr int64_t requested_samples = int64_t{1} << 53;
+  AudioMetadata precise_meta{requested_samples + 1, 1, 1};
+  EXPECT_EQ(std::make_pair(int64_t{0}, requested_samples),
+            ProcessOffsetAndLength(precise_meta, 0.0, 0x1p53));
 }
 
 }  // namespace test
