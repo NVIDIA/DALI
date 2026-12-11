@@ -3,16 +3,25 @@
 test_different_numpy_versions() {
     # Testing with older numpy version as we mostly run tests with numpy 2.x
     # to check that we are still compatible with it
+    # NumPy 1.x doesn't build for free-threaded Python
+    if [[ $PYTHON_VERSION_SHORT == *t ]]; then
+        return
+    fi
     install_pip_pkg "pip install --upgrade numpy<2 -f /pip-packages"
     for test_script in $(ls test_pipeline.py \
                             test_pipeline_decorator.py \
                             test_pipeline_segmentation.py); do
-        ${python_new_invoke_test} ${test_script%.py}
+        ${python_new_invoke_test} -A '!cv2' ${test_script%.py}
     done
 }
 
-test_py_with_framework() {
-    # Note that we do not filter '!numba' below as it is installed as dependency
+test_core_modules() {
+    local attributes="!slow,!pytorch,!cupy,$1"
+    if [ -n "$DALI_ENABLE_SANITIZERS" ]; then
+        attributes+=",!numba"
+    fi
+
+    local test_script
     for test_script in $(ls test_pipeline.py \
                             test_pipeline_debug.py \
                             test_pipeline_debug_resnet50.py \
@@ -23,12 +32,12 @@ test_py_with_framework() {
                             test_functional_api.py \
                             test_random_state_arg.py \
                             test_external_source_impl_utils.py); do
-        if [ -z "$DALI_ENABLE_SANITIZERS" ]; then
-            ${python_new_invoke_test} -A "!slow,!pytorch,!cupy" ${test_script%.py}
-        else
-            ${python_new_invoke_test} -A "!slow,!pytorch,!cupy,!numba" ${test_script%.py}
-        fi
+        ${python_new_invoke_test} -A "$attributes" "${test_script%.py}"
     done
+}
+
+test_py_with_framework() {
+    test_core_modules '!cv2'
 
     if [ -z "$DALI_ENABLE_SANITIZERS" ]; then
         ${python_new_invoke_test} -A "!slow,!pytorch,!cupy" test_dali_variable_batch_size
@@ -105,6 +114,10 @@ test_dynamic_mode() {
 }
 
 
+test_opencv() {
+    test_core_modules 'cv2'
+}
+
 test_no_fw() {
     test_py_with_framework
     test_py
@@ -117,4 +130,5 @@ test_no_fw() {
 run_all() {
   test_no_fw
   test_pytorch
+  test_opencv
 }
