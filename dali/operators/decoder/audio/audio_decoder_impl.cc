@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,26 +12,44 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
 #include "dali/operators/decoder/audio/audio_decoder_impl.h"
+#include "dali/core/convert.h"
 #include "dali/kernels/signal/downmixing.h"
 
 namespace dali {
 
 std::pair<int64_t, int64_t> ProcessOffsetAndLength(const AudioMetadata &meta,
-                                                   double offset_sec, double length_sec) {
+                                               double offset_sec, double length_sec) {
+  if (!std::isfinite(offset_sec))
+    throw std::invalid_argument(
+        make_string("Audio offset must be finite, got ", offset_sec, " s."));
+  if (!std::isfinite(length_sec))
+    throw std::invalid_argument(
+        make_string("Audio duration must be finite, got ", length_sec, " s."));
   int64_t offset = 0;
-  int64_t length = meta.length;
   if (offset_sec >= 0.0) {
-    offset = static_cast<int64_t>(offset_sec * meta.sample_rate);
+    double offset_samples = offset_sec * meta.sample_rate;
+    if (!(offset_samples < static_cast<double>(std::numeric_limits<int64_t>::max())))
+      throw std::out_of_range(
+          make_string("Audio offset is past the end of the audio file. Got offset ",
+                      offset_sec, " s; expected an offset within the file's ",
+                      meta.length, " samples at ", meta.sample_rate, " Hz."));
+    offset = static_cast<int64_t>(offset_samples);
+    if (offset > meta.length)
+      throw std::out_of_range(
+          make_string("Audio offset is past the end of the audio file. Got offset ",
+                      offset_sec, " s; expected an offset within the file's ",
+                      meta.length, " samples at ", meta.sample_rate, " Hz."));
   }
 
+  int64_t length = meta.length - offset;
   if (length_sec >= 0.0) {
-    length = static_cast<int64_t>(length_sec * meta.sample_rate);
-  }
-
-  // Limit the duration to the bounds of the input
-  if ((offset + length) > meta.length) {
-    length = meta.length - offset;
+    double length_samples = length_sec * meta.sample_rate;
+    length = std::min(length, dali::clamp<int64_t>(length_samples));
   }
   return {offset, length};
 }
