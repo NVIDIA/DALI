@@ -9,8 +9,8 @@
 - Write PR and commit titles using imperative mood.
   - Format commit messages sticking to rules described in [this](https://chris.beams.io/posts/git-commit/) guide.
 - Make sure that the build log is clean, meaning no warnings or errors should be present.
-- Make sure all `L0_*` tests pass:
-  - In the `qa/` directory, there are basic sanity tests scripted in directories named `L0_...`.  A given test can be executed by running the `./test.sh` command in each test directory with no additional options needed.
+- Make sure all `TL0_*` tests pass:
+  - The `qa/TL0_*` directories contain the basic sanity suites. Run `./test.sh` from the directory of the suite you want to run. The [build verification guide](https://docs.nvidia.com/deeplearning/dali/user-guide/docs/compilation.html#verify-the-build-optional) covers test data and the core Python suite.
     - Among other things, these tests will make use of `dali_test.bin` and `dali_benchmark.bin`, which require the `BUILD_TEST` and `BUILD_BENCHMARK` CMake options to be `ON`.
     - Some tests use licensed input datasets such as the ImageNet ILSVRC2012 set.  If you don't have access to the necessary input datasets, you may skip those test(s), but please state in the PR comments which tests were not run.
 - To add or disable functionality:

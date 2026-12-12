@@ -1,6 +1,8 @@
 Compiling DALI from Source
 ==========================
 
+.. _DockerBuilderAnchor:
+
 Using Docker builder - recommended
 ----------------------------------
 
@@ -9,27 +11,28 @@ Following these steps, it is possible to recreate Python wheels in a similar fas
 Prerequisites
 ^^^^^^^^^^^^^
 
-.. table::
+.. _NVIDIA Container Toolkit: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
 
-  +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
-  | Linux x64                                                             |                                                                                        |
-  +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
-  | `Docker <https://docs.docker.com/install/>`_                          | Follow installation guide and manual at the link (version 17.05 or later is required). |
-  +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
-  | `NVIDIA Container Toolkit <https://github.com/NVIDIA/nvidia-docker>`_ | Follow installation guide and manual at the link.                                      |
-  |                                                                       |                                                                                        |
-  |                                                                       |                                                                                        |
-  |                                                                       | Using NVIDIA Container Toolkit is recommended as nvidia-docker2 is deprecated          |
-  |                                                                       | but both are supported.                                                                |
-  |                                                                       |                                                                                        |
-  |                                                                       |                                                                                        |
-  |                                                                       | Required for building DALI TensorFlow Plugin.                                          |
-  +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
-  | `Git LFS <https://git-lfs.com/>`_                                     | Follow installation manual appropriate for your operating system.                      |
-  |                                                                       |                                                                                        |
-  |                                                                       | Note: If Git LFS was installed after cloning the DALI repository, please update        |
-  |                                                                       | submodules to ensure that the binary blobs were downloaded.                            |
-  +-----------------------------------------------------------------------+----------------------------------------------------------------------------------------+
+.. list-table::
+   :widths: 35 65
+
+   * - Linux x64
+     -
+   * - `Docker <https://docs.docker.com/install/>`_
+     - Follow installation guide and manual at the link (version 17.05 or later is required).
+   * - `NVIDIA Container Toolkit`_
+     - Follow the installation guide for your Linux distribution.
+
+       Using NVIDIA Container Toolkit is recommended as nvidia-docker2 is deprecated
+       but both are supported.
+
+       Required for building DALI TensorFlow Plugin.
+   * - `Git LFS <https://git-lfs.com/>`_
+     - Follow installation manual appropriate for your operating system.
+
+       Note: If Git LFS was installed after cloning the DALI repository, please update
+       submodules to ensure that the binary blobs were downloaded.
+
 
 Building Python Wheel
 ^^^^^^^^^^^^^^^^^^^^^
@@ -43,11 +46,10 @@ set the following environment variables:
   | The default is ``13.5``. Thanks to CUDA extended compatibility mode, CUDA 12.x wheels are named as
     CUDA 12.0 because it can work with the CUDA 12.0 R525.x driver
     family. Same applies to CUDA 13.x. Please update to the latest recommended driver version in that family.
-  | If the value of the CUDA_VERSION is prefixed with `.` then any value ``.XX.Y`` can be passed,
-    the supported version check is suppressed, and the user needs to make sure that
-    Dockerfile.cudaXXY.deps is present in the `docker/` directory.
+  | Prefix ``CUDA_VERSION`` with a dot (``.XX.Y``) to bypass the version check. Provide
+    ``docker/Dockerfile.cudaXXY.<arch>.deps``, with ``<arch>`` set by ``ARCH`` (default: ``x86_64``).
 * | NVIDIA_BUILD_ID - Custom ID of the build.
-  | The default is ``1234``.
+  | The default is ``12345``.
 * | CREATE_WHL - Create a standalone wheel.
   | The default is ``YES``.
 * | BUILD_TF_PLUGIN - Create a DALI TensorFlow plugin wheel as well.
@@ -84,8 +86,9 @@ set the following environment variables:
     the previous build.
   | The default is ``NO``.
 * | DALI_BUILD_DIR - where DALI build should happen.
-  | It matters only bit the in-tree build where user may provide different path for every
-    python/CUDA version. The default is ``build-docker-${CMAKE_BUILD_TYPE}-${PYV}-${CUDA_VERSION}``.
+  | Used when ``BUILD_INHOST=YES``. The default is
+    ``build-docker-${CMAKE_BUILD_TYPE}-${CUDA_VER}_${ARCH}``, where ``CUDA_VER`` is
+    ``CUDA_VERSION`` without dots (for example, ``135`` for CUDA 13.5).
 * | ARCH - architecture that DALI is build for, x86_64 and aarch64
     (SBSA - Server Base System Architecture) are supported.
   | The default is ``x86_64``.
@@ -94,20 +97,14 @@ set the following environment variables:
 
 It is worth to mention that build.sh should accept the same set of environment variables as the project CMake.
 
-The recommended command line is:
+For example, to build with CUDA 13.5:
 
 .. code-block:: bash
 
-  CUDA_VERSION=Z ./build.sh
+  CUDA_VERSION=13.5 ./build.sh
 
-For example:
-
-.. code-block:: bash
-
-  CUDA_VERSION=12.1 ./build.sh
-
-Will build CUDA 12.1 based DALI for Python 3 and place relevant Python wheel inside DALI_root/wheelhouse
-The produced DALI wheel and TensorFlow Plugin are compatible with all Python versions supported by DALI.
+The build places the DALI wheel in ``wheelhouse`` at the repository root. The DALI wheel and
+the optional TensorFlow plugin support all Python versions supported by DALI.
 
 ----
 
@@ -119,41 +116,44 @@ Prerequisites
 
 DALI has several open-source dependencies. We keep them in two locations. First of all, the `main DALI repository <https://github.com/NVIDIA/DALI>`_ contains a ``third_party`` directory, which lists the source code based dependencies. Secondly, we maintain a `separate DALI_deps repository <https://github.com/NVIDIA/DALI_deps>`_, with the links to remaining dependencies. Please refer to the `DALI_deps README file <https://github.com/NVIDIA/DALI_deps/blob/main/README.rst>`_ for instructions, how to install the dependencies from that repository.
 
-The SHA of the currently used version of DALI_deps can be found in DALI_PROJECT_ROOT/DALI_EXTRA_VERSION.
+Check out DALI_deps at the commit recorded in ``DALI_DEPS_VERSION`` at the root of your
+DALI checkout before building the dependencies.
 
 `**nvJPEG library** <https://developer.nvidia.com/nvjpeg>`_, `**GPU Direct Storage** <https://developer.nvidia.com/gpudirect-storage>`_,
 `**libjpeg-turbo** <_jpegturbo link: https://github.com/NVIDIA/DALI_deps>`_ and  `**libtiff** <https://github.com/NVIDIA/DALI_deps>`_
 have an *unofficial* option to disable them.
 
 
-.. table::
+.. list-table::
+   :widths: 35 65
+   :header-rows: 1
 
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | Required Component                                                                | Notes                                                                                                           |
-  +===================================================================================+=================================================================================================================+
-  | Linux x64                                                                         |                                                                                                                 |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | `GCC <https://www.gnu.org/software/gcc/>`_                                        |                                                                                                                 |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | `clang <https://apt.llvm.org/>`_                                                  | clang and python-clang bindings are needed for compile time code generation.                                    |
-  |                                                                                   | The easiest way to obtain them is 'pip install clang libclang'                                                  |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | `NVIDIA CUDA <https://developer.nvidia.com/cuda-downloads>`_                      |                                                                                                                 |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | `nvJPEG library <https://developer.nvidia.com/nvjpeg>`_                           | *This can be unofficially disabled. See below.*                                                                 |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | (Optional) `liblmdb <https://github.com/NVIDIA/DALI_deps>`_                       | The currently supported version can be check `**DALI_deps** <https://github.com/NVIDIA/DALI_deps>`_ repository. |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | (Optional) `GPU Direct Storage <https://developer.nvidia.com/gpudirect-storage>`_ | Only libcufile is required for the build process, and the installed header needs to land                        |
-  |                                                                                   | in `/usr/local/cuda/include` directory. For CUDA 11.4 it can be installed as a part of CUDA                     |
-  |                                                                                   | toolkit.                                                                                                        |
-  +-----------------------------------------------------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-  | One or more of the following Deep Learning frameworks:                                                                                                                                              |
-  |     * `PaddlePaddle <https://www.paddlepaddle.org.cn/en>`_                                                                                                                                          |
-  |     * `PyTorch <https://pytorch.org>`_                                                                                                                                                              |
-  |     * `TensorFlow <https://www.tensorflow.org>`_                                                                                                                                                    |
-  |     * `JAX <https://github.com/google/jax>`_                                                                                                                                                        |
-  +-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+   * - Required Component
+     - Notes
+   * - Linux x64
+     -
+   * - `GCC <https://www.gnu.org/software/gcc/>`_
+     -
+   * - `clang <https://apt.llvm.org/>`_
+     - clang and python-clang bindings are needed for compile time code generation.
+       The easiest way to obtain them is ``pip install clang libclang``.
+   * - `NVIDIA CUDA <https://developer.nvidia.com/cuda-downloads>`_
+     -
+   * - `nvJPEG library <https://developer.nvidia.com/nvjpeg>`_
+     - *This can be unofficially disabled. See below.*
+   * - (Optional) `liblmdb <https://github.com/NVIDIA/DALI_deps>`_
+     - See the `DALI_deps <https://github.com/NVIDIA/DALI_deps>`__ repository for the
+       supported version.
+   * - (Optional) `GPU Direct Storage <https://developer.nvidia.com/gpudirect-storage>`_
+     - Only libcufile is required for the build process, and the installed header needs to land
+       in ``/usr/local/cuda/include`` directory. For CUDA 11.4 it can be installed as a part of CUDA
+       toolkit.
+   * - One or more of the following deep learning frameworks
+     - * `PaddlePaddle <https://www.paddlepaddle.org.cn/en>`_
+       * `PyTorch <https://pytorch.org>`_
+       * `TensorFlow <https://www.tensorflow.org>`_
+       * `JAX <https://github.com/google/jax>`_
+
 
 .. note::
 
@@ -231,6 +231,9 @@ have an *unofficial* option to disable them.
 Build DALI
 ^^^^^^^^^^
 
+Install CMake 3.25.2 or newer for a bare-metal build. Check the installed version with
+``cmake --version`` before configuring the build.
+
 1. Get DALI source code:
 
     .. code-block:: bash
@@ -279,31 +282,40 @@ Verify the Build (Optional)
 Obtain Test Data
 ++++++++++++++++
 
-You can verify the build by running GTest and Nose tests. To do so, you'll need `DALI_extra repository<https://github.com/NVIDIA/DALI_extra#nvidia-dali>`__,
-which contains test data. To download it follow `DALI_extra README <https://github.com/NVIDIA/DALI_extra#nvidia-dali>`_.
-Keep in mind, that you need git-lfs to properly clone DALI_extra repo. To install git-lfs,
-follow `this tutorial <https://github.com/git-lfs/git-lfs/wiki/Tutorial>`__.
-
-
-Set Test Data Path
-++++++++++++++++++
-
-DALI uses ``DALI_EXTRA_PATH`` environment variable to localize the test data. You can set it by invoking:
+Install `Git LFS <https://git-lfs.com/>`__ before cloning the
+`DALI_extra repository <https://github.com/NVIDIA/DALI_extra>`__. From the root of your DALI
+checkout, check out the matching data revision and set ``DALI_EXTRA_PATH``.
 
 .. code-block:: bash
 
-  export DALI_EXTRA_PATH=PATH_TO_YOUR_DALI_EXTRA
-  e.g. export DALI_EXTRA_PATH=/home/yourname/workspace/DALI_extra
+  git lfs install
+  git clone https://github.com/NVIDIA/DALI_extra.git ../DALI_extra
+  git -C ../DALI_extra checkout --detach "$(cat DALI_EXTRA_VERSION)"
+  export DALI_EXTRA_PATH="$(cd ../DALI_extra && pwd)"
 
 Run Tests
 +++++++++
 
-DALI tests consist of 2 parts: C++ (GTest) and Python (usually Nose, but that's not always true). To run the tests there are convenient targets for Make, that you can run after building finished
+From the repository root, run the C++ tests with the ``check-gtest`` build target. Replace
+``build`` with your CMake build directory and configure with ``BUILD_TEST=ON``.
 
 .. code-block:: bash
 
-  cd <path_to_DALI>/build
-  make check-gtest check-python
+  cmake --build build --target check-gtest
+
+For Python, ``cmake --build build --target check-python`` builds the Python bindings and
+their dependencies. To execute the core Python QA suite, :ref:`install the bindings from your
+build <PythonBindingsAnchor>` in an active virtual environment, set ``DALI_EXTRA_PATH`` as
+shown above, and use a supported GPU and driver. Run the suite from the repository root as
+follows. The script installs its Python test dependencies in the active environment.
+
+.. code-block:: bash
+
+  (cd qa/TL0_python-self-test-core && ./test.sh)
+
+The Nose2 invocations print ``Ran ... tests`` and ``OK`` when they pass. The script exits
+with status zero when the suite succeeds. See the `contribution guide
+<https://github.com/NVIDIA/DALI/blob/main/CONTRIBUTING.md>`__ for the other sanity suites.
 
 Building DALI with Clang (Unofficial)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -327,8 +339,8 @@ Optional CMake Build Parameters
 -  ``BUILD_PYTHON`` - build Python bindings (default: ON)
 -  ``BUILD_TEST`` - include building test suite (default: ON)
 -  ``BUILD_BENCHMARK`` - include building benchmarks (default: ON)
--  ``BUILD_LMDB`` - build with support for LMDB (default: OFF)
--  ``BUILD_NVTX`` - build with NVTX profiling enabled (default: OFF)
+-  ``BUILD_LMDB`` - build with support for LMDB (default: ON, forced OFF when ``BUILD_DALI_NODEPS=ON``)
+-  ``BUILD_NVTX`` - build with NVTX profiling enabled (default: ON for CUDA 10.0 and later, OFF otherwise)
 -  ``BUILD_NVJPEG`` - build the ``nvJPEG`` extension for ``nvImageCodec`` (default: ON, see note below)
 -  ``BUILD_NVJPEG2K`` - build the ``nvJPEG2k`` extension for ``nvImageCodec`` (default: ON, see note below)
 -  ``BUILD_LIBJPEG_TURBO`` - build the ``libjpeg-turbo`` extension for ``nvImageCodec`` (default: ON, see note below)
@@ -341,6 +353,7 @@ Optional CMake Build Parameters
    extensions are built into and registered with the bundled ``nvImageCodec``. With dynamic linking
    (the default), ``nvImageCodec`` discovers and loads extensions at runtime from the installed
    ``nvidia-nvimgcodec-cuXX`` package and these flags have no effect on the resulting DALI binary.
+
 -  ``BUILD_FFTS`` - build with ``ffts`` support (what includes GPU operator based on cuFFT) (default: ON)
 -  ``BUILD_CFITSIO`` - build with ``CFITSIO`` support (default: ON)
 -  ``BUILD_LIBSND`` - build with libsnd support (default: ON)
@@ -348,7 +361,8 @@ Optional CMake Build Parameters
 -  ``BUILD_NVOF`` - build with ``NVIDIA OPTICAL FLOW SDK`` support (default: ON)
 -  ``BUILD_NVDEC`` - build with ``NVIDIA NVDEC`` support (default: ON)
 -  ``BUILD_NVML`` - build with ``NVIDIA Management Library`` (``NVML``) support (default: ON)
--  ``BUILD_CUFILE`` - build with ``GPU Direct Storage`` support (default: ON)
+-  ``BUILD_CUFILE`` - build with ``GPU Direct Storage`` support (default: OFF). Requires external
+   dependencies (``BUILD_DALI_NODEPS=OFF``) and CUDA 12.2 or later on aarch64.
 -  ``BUILD_NVIMAGECODEC`` - build with ``NVIDIA nvImageCodec library`` support (default: ON)
 -  ``VERBOSE_LOGS`` - enables verbose logging in DALI. (default: OFF)
 -  ``WERROR`` - treat all build warnings as errors (default: OFF)
@@ -381,10 +395,8 @@ To run with sanitizers enabled issue:
 
 .. note::
 
-   DALI release packages are built with the options listed above set to ON and NVTX turned OFF.
-   Testing is done with the same configuration.
-   We ensure that DALI compiles with all of those options turned OFF, but there may exist
-   cross-dependencies between some of those features.
+   NVTX profiling is enabled by default with the supported CUDA versions. To disable it,
+   configure CMake with ``-DBUILD_NVTX=OFF`` or run ``BUILD_NVTX=OFF ./build.sh`` from ``docker``.
 
 Following CMake parameters could be helpful in setting the right paths:
 
