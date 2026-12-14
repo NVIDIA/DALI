@@ -485,6 +485,8 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
   cudaStream_t stream_ = 0;
 
   VideoColorSpaceConversionType conversion_type_ = VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB;
+  /// Rows of the decoded surfaces, when the whole coded surface is decoded (odd sizes); 0 otherwise
+  int surface_height_ = 0;
 
   void SendLastPacket(bool flush = false);
 
