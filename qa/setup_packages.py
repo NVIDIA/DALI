@@ -524,11 +524,7 @@ all_packages = [
     PlainPackage(
         "jupyter",
         [
-            PckgVer(
-                "1.1.1",
-                # Free-threaded Python build is incompatible with numpy<2.
-                python_free_threaded=False,
-            ),
+            PckgVer("1.1.1"),
         ],
     ),
     PlainPackage(
@@ -538,7 +534,7 @@ all_packages = [
                 # freeze these versions until https://github.com/opencv/opencv/pull/28756 lands
                 "4.12.0.88",
                 python_max_ver="3.13",
-                # Free-threaded Python build is incompatible with numpy<2.
+                # https://github.com/opencv/opencv-python/pull/1051
                 python_free_threaded=False,
             ),
             PckgVer(
@@ -550,7 +546,7 @@ all_packages = [
                 ],
                 python_min_ver="3.14",
                 python_max_ver="3.14",
-                # Free-threaded Python build is incompatible with numpy<2.
+                # https://github.com/opencv/opencv-python/pull/1051
                 python_free_threaded=False,
             ),
         ],
@@ -560,20 +556,16 @@ all_packages = [
         {
             "120": [
                 PckgVer(
-                    "14.0.1",
+                    "14.2.0",
                     python_min_ver="3.10",
                     alias="cupy-cuda12x",
-                    # CuPy does not support free-threaded Python yet
-                    python_free_threaded=False,
                 )
             ],
             "130": [
                 PckgVer(
-                    "14.0.1",
+                    "14.2.0",
                     python_min_ver="3.10",
                     alias="cupy-cuda13x",
-                    # CuPy does not support free-threaded Python yet
-                    python_free_threaded=False,
                 )
             ],
         },
@@ -591,7 +583,6 @@ all_packages = [
                         "urllib3<2.0",
                         "tf_keras==2.20",
                     ],
-                    # Free-threaded Python build is incompatible with numpy<2.
                     python_free_threaded=False,
                 ),
                 PckgVer(
@@ -603,7 +594,17 @@ all_packages = [
                         "urllib3<2.0",
                         "tf_keras==2.21",
                     ],
-                    # Free-threaded Python build is incompatible with numpy<2.
+                    python_free_threaded=False,
+                ),
+                PckgVer(
+                    "2.22.0",
+                    python_min_ver="3.14",
+                    python_max_ver="3.14",
+                    alias="tensorflow[and-cuda]",
+                    dependencies=[
+                        "urllib3<2.0",
+                        "tf_keras==2.22",
+                    ],
                     python_free_threaded=False,
                 ),
             ],
@@ -645,14 +646,12 @@ all_packages = [
                     "3.3.1",
                     python_min_ver="3.9",
                     python_max_ver="3.9",
-                    # Free-threaded Python build is incompatible with numpy<2.
                     python_free_threaded=False,
                 ),
                 PckgVer(
                     "3.4.0",
                     python_min_ver="3.10",
                     python_max_ver="3.13",
-                    # Free-threaded Python build is incompatible with numpy<2.
                     python_free_threaded=False,
                 ),
             ],
@@ -682,39 +681,9 @@ all_packages = [
         name="jax[cuda{cuda_v[0]}{cuda_v[1]}]",
         links_index=("https://storage.googleapis.com/" "jax-releases/jax_cuda_releases.html"),
     ),
-    PlainPackage(
-        "flax",
-        [
-            PckgVer(
-                "0.10.0",
-                # Free-threaded Python build is incompatible with numpy<2.
-                python_free_threaded=False,
-            ),
-        ],
-    ),
-    PlainPackage(
-        "clu",
-        [
-            PckgVer(
-                "0.0.12",
-                # Free-threaded Python build is incompatible with numpy<2.
-                python_free_threaded=False,
-            ),
-        ],
-    ),
-    CudaPackage(
-        "numba",
-        {
-            "120": [
-                PckgVer(
-                    "0.65.1",
-                    python_min_ver="3.10",
-                    # Free-threaded Python build is incompatible with numpy<2.
-                    python_free_threaded=False,
-                ),
-            ]
-        },
-    ),
+    PlainPackage("flax", [PckgVer("0.10.0")]),
+    PlainPackage("clu", [PckgVer("0.0.12")]),
+    CudaPackage("numba", {"120": [PckgVer("0.65.1", python_min_ver="3.10")]}),
     CudaPackage(
         "numba-cuda",
         {
@@ -722,7 +691,6 @@ all_packages = [
                 PckgVer(
                     "0.30.1",
                     python_min_ver="3.10",
-                    # Free-threaded Python build is incompatible with numpy<2.
                     python_free_threaded=False,
                 ),
             ],
@@ -730,7 +698,6 @@ all_packages = [
                 PckgVer(
                     "0.30.1",
                     python_min_ver="3.10",
-                    # Free-threaded Python build is incompatible with numpy<2.
                     python_free_threaded=False,
                 ),
             ],
