@@ -90,8 +90,8 @@ dvec3 ReferenceRGB(u8vec3 yuv, bool full_range) {
   return {r, g, b};
 }
 
-// Converts the frames of `surfaces` one by one, and in one batch that takes their chroma planes from
-// `chroma` instead, and expects the same output
+// Converts the frames of `surfaces` one by one, and in one batch that takes their chroma planes
+// from `chroma` instead, and expects the same output
 template <typename Out>
 void ExpectBatchConvertsEachFrameAsAlone(int width, int height, const std::vector<int> &pitches,
                                          const uint8_t *surfaces,
