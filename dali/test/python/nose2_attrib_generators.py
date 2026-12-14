@@ -126,10 +126,14 @@ class AttributeGeneratorFilter(Plugin):
             # Check if generator function matches attribute filter
             if not attrib_filter_self._matches_attrib_filter(obj, attrib_plugin):
                 log.debug(f"Skipping generator {obj.__name__} due to attribute filter")
-                return []  # Return empty list
+                return
 
-            # Call original method
-            return original_tests_from_gen(event, obj)
+            # AttributeSelector filters the generated cases again, by their own attributes
+            attribs = attrib_filter_self._build_attribs_list(attrib_plugin)
+            tags = {k: getattr(obj, k) for group in attribs for k, _ in group if hasattr(obj, k)}
+            for test in original_tests_from_gen(event, obj):
+                vars(test).update(tags)
+                yield test
 
         # Monkey-patch it
         gen_plugin._testsFromGeneratorFunc = patched_tests_from_gen

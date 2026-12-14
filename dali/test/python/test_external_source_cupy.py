@@ -97,7 +97,7 @@ def _test_cross_device(src, dst, use_dali_tensor=False):
                 data = cp.array([[1, 2, 3, 4], [5, 6, 7, 8]], dtype=cp.float32) + iter
                 iter += 1
                 if use_dali_tensor:
-                    return TensorGPU(data.toDlpack())
+                    return TensorGPU(data.__dlpack__())
                 return data
 
             with pipe:
