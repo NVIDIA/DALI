@@ -106,8 +106,10 @@ class Invocation:
         op._cache[op._key] = op
 
     def device(self, result_index: int):
+        # Capture the operator first to guard from a race condition
+        operator = self._operator
         if self._output_devices is None:
-            self._output_devices = self._operator._infer_output_devices(*self._inputs, **self._args)
+            self._output_devices = operator._infer_output_devices(*self._inputs, **self._args)
         return self._output_devices[result_index]
 
     def shape(self, result_index: int):
@@ -177,8 +179,10 @@ class Invocation:
         return InvocationResult(self, index)
 
     def __len__(self) -> int:
+        # Capture the operator first to guard from a race condition
+        operator = self._operator
         if self._num_outputs is None:
-            self._num_outputs = self._operator._infer_num_outputs(*self._inputs, **self._args)
+            self._num_outputs = operator._infer_num_outputs(*self._inputs, **self._args)
         return self._num_outputs  # type: ignore
 
     @property
