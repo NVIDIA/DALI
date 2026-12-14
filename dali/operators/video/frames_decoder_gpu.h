@@ -390,7 +390,7 @@ class DLL_PUBLIC FramesDecoderGpu : public FramesDecoderBase {
    */
   static int ConversionBatchSize(int width, int height);
 
-  static constexpr int64_t kConversionBatchBytes = 4 << 20;
+  static constexpr int64_t kConversionBatchBytes = 16 << 20;
   static constexpr int kMaxConversionBatch = 32;
 
   /**

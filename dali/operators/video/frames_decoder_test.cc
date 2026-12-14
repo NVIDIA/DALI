@@ -1845,12 +1845,13 @@ TEST_F(FramesDecoderGpuTest, DecodeFramesConvertsInBatches) {
     std::string path;
     int batch;
   } videos[] = {
-      // MPEG-4, 64x64
+      // MPEG-4, 64x64: as many pictures as a batch takes
       {make_string(video_dir, "/small/small0.mp4"), FramesDecoderGpu::kMaxConversionBatch},
       // H.264 with B-frames, 800x600
-      {make_string(video_dir, "/cfr/test_2.mp4"), 2}};
+      {make_string(video_dir, "/cfr/test_2.mp4"), FramesDecoderGpu::ConversionBatchSize(800, 600)}};
   for (auto &video : videos) {
     SCOPED_TRACE(video.path);
+    ASSERT_GT(video.batch, 1) << "The pictures are converted one by one";
     FramesDecoderGpu indexed(video.path);
     indexed.BuildIndex();
     auto &index = indexed.GetIndex();
@@ -1887,17 +1888,22 @@ TEST_F(FramesDecoderGpuTest, DecodeFramesConvertsInBatches) {
 // fewer pictures at once than one created for the stream: it converts smaller batches
 TEST_F(FramesDecoderGpuTest, ReconfiguredDecoderConvertsSmallerBatches) {
   auto video_dir = make_string(testing::dali_extra_path(), "/db/video");
-  // MPEG-4, 64x64: batches of 32 pictures
+  // MPEG-4, 64x64: batches of kMaxConversionBatch pictures
   auto small_path = make_string(video_dir, "/small/small0.mp4");
-  // MPEG-4, 800x600: 2 output surfaces
+  // MPEG-4, 800x600: fewer output surfaces
   auto large_path = make_string(video_dir, "/cfr/test_2_mpeg4.mp4");
+  const int large_batch = FramesDecoderGpu::ConversionBatchSize(800, 600);
+  // the NVDEC decoder has at least 2 output surfaces
+  const int surfaces = std::max(2, large_batch);
+  ASSERT_LT(surfaces, FramesDecoderGpu::ConversionBatchSize(64, 64))
+      << "The decoder of the larger video maps as many pictures at once as the smaller one needs";
   NVDECDestroyUnusedDecoders();
   {
     FramesDecoderGpu large(large_path);
     large.BuildIndex();
     ASSERT_EQ(large.Width(), 800);
     large.ReadNextFrame(FrameData());
-    EXPECT_EQ(large.ConversionBatchLimit(), 2);
+    EXPECT_EQ(large.ConversionBatchLimit(), large_batch);
   }
   size_t num_reconfigured = NVDECDecodersReconfigured();
   FramesDecoderGpu reconfigured(small_path);
@@ -1906,8 +1912,9 @@ TEST_F(FramesDecoderGpuTest, ReconfiguredDecoderConvertsSmallerBatches) {
   auto frames = DecodeAndHash(reconfigured, FrameRange(0, n));
   if (NVDECDecodersReconfigured() == num_reconfigured)
     GTEST_SKIP() << "The driver does not reconfigure NVDEC decoders";
-  EXPECT_EQ(reconfigured.ConversionBatchLimit(), 2);
-  EXPECT_EQ(reconfigured.ConversionLaunches(), div_ceil(reconfigured.MappedPictures(), 2));
+  EXPECT_EQ(reconfigured.ConversionBatchLimit(), surfaces);
+  EXPECT_EQ(reconfigured.ConversionLaunches(),
+            div_ceil(reconfigured.MappedPictures(), surfaces));
 
   FramesDecoderGpu one_by_one(small_path);  // a new NVDEC decoder: the other one is in use
   one_by_one.SetIndex(reconfigured.GetIndex());
