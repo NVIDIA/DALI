@@ -18,6 +18,7 @@ import numpy as np
 import cv2
 import av
 import io
+import sys
 import struct
 import subprocess
 from fractions import Fraction
@@ -76,7 +77,9 @@ unsupported_cpu_codec_error = r"is not supported by the CPU variant of this oper
 unsupported_cpu_codecs = {"h264", "hevc", "mpeg4", "av1"}
 
 
-def make_mjpeg_video(width, height):
+def make_mjpeg_video(width, height, pix_fmt="yuvj444p", num_frames=2, step=16):
+    """With `pix_fmt="gray"`, the frames are grayscale JPEGs. FFmpeg's MJPEG encoder has no
+    grayscale format, so OpenCV encodes them, and they are muxed as they are."""
     y, x = np.mgrid[:height, :width]
     x = x * 64 // max(width - 1, 1)
     y = y * 48 // max(height - 1, 1)
@@ -84,15 +87,27 @@ def make_mjpeg_video(width, height):
     with av.open(encoded, mode="w", format="avi") as container:
         stream = container.add_stream("mjpeg", rate=1)
         stream.width, stream.height = width, height
-        # Avoid chroma upsampling differences between DALI's and PyAV's FFmpeg builds.
-        stream.pix_fmt = "yuvj444p"
-        for frame_idx in range(2):
+        # 4:4:4 by default: avoids chroma upsampling differences between DALI's and PyAV's FFmpeg
+        # builds.
+        stream.pix_fmt = "yuvj444p" if pix_fmt == "gray" else pix_fmt
+        for frame_idx in range(num_frames):
+            if pix_fmt == "gray":
+                pixels = (32 + x + y // 2 + 2 * step * frame_idx).astype(np.uint8)
+                ok, jpeg = cv2.imencode(".jpg", pixels)
+                assert ok, "Could not encode a grayscale JPEG"
+                packet = av.Packet(jpeg.tobytes())
+                packet.stream = stream
+                packet.pts = packet.dts = frame_idx
+                packet.time_base = Fraction(1, 1)  # that of the stream (rate=1)
+                packet.is_keyframe = True  # every JPEG is; the AVI index marks the keyframes
+                container.mux(packet)
+                continue
             # Vary each channel along both axes so incorrect row/plane strides change pixels.
             pixels = np.stack(
                 (
-                    32 + x + y // 2 + 32 * frame_idx,
+                    32 + x + y // 2 + 2 * step * frame_idx,
                     64 + x // 2 + y,
-                    160 - x // 2 + y // 2 - 16 * frame_idx,
+                    160 - x // 2 + y // 2 - step * frame_idx,
                 ),
                 axis=-1,
             ).astype(np.uint8)
@@ -105,6 +120,24 @@ def make_mjpeg_video(width, height):
         for packet in stream.encode():
             container.mux(packet)
     return bytearray(encoded.getvalue())
+
+
+def run_capturing_stderr(function):
+    """Calls `function` and returns its result or None, the exception it raised or None, and what
+    was written to stderr meanwhile, by the C++ code too."""
+    sys.stderr.flush()
+    with tempfile.TemporaryFile(mode="w+") as captured:
+        saved = os.dup(2)
+        os.dup2(captured.fileno(), 2)
+        try:
+            result, error = function(), None
+        except Exception as e:
+            result, error = None, e
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+        captured.seek(0)
+        return result, error, captured.read()
 
 
 def mjpeg_reference(data, image_type=types.RGB):
@@ -398,6 +431,107 @@ def test_video_left_top_crop(crop_options):
         assert len(applied) == 1, applied
     finally:
         os.remove(path)
+
+
+@params(
+    # NVDEC decodes VP9 from 128x128 on
+    ("libvpx-vp9", "webm", 161, 129),
+    ("mpeg4", "avi", 65, 37),
+    # NVDEC resamples to an odd size unless the size rounded down to even is a multiple of 4
+    ("mpeg4", "avi", 63, 35),
+    # NVDEC's VP8 parser reports odd sizes rounded down to even; 65x37 has a coded size a
+    # macroblock short
+    ("libvpx", "webm", 64, 37),
+    ("libvpx", "webm", 63, 36),
+    ("libvpx", "webm", 65, 37),
+)
+def test_video_odd_size(codec, container_format, width, height):
+    """Odd widths and heights get the right colors; an extra column written past the row would
+    show in the first column of the next row."""
+    skip_if_m60()
+    data = make_video(width, height, codec, container_format=container_format)
+    path = write_video(data, "." + container_format)
+    try:
+        reference = decode_with_pyav(path).astype(int)
+        assert reference.shape[1:] == (height, width, 3), reference.shape
+        for op in (GpuVideoOp.READER, GpuVideoOp.DECODER):
+            output = read_video_gpu(path, len(reference), op).astype(int)
+            assert output.shape == reference.shape, (op, output.shape)
+            diff = np.abs(output - reference)
+            # At an odd width, the GPU conversion and FFmpeg upsample the last chroma samples
+            # differently, so the last column is checked separately, more loosely
+            regions = {
+                "all": (diff[:, :, :-1].mean(), 4),
+                "last row": (diff[:, -1, :-1].mean(), 5),
+                "first column": (diff[:, :, 0].mean(), 5),
+                "last column": (diff[:, :, -1].mean(), 15),
+            }
+            for region, (error, bound) in regions.items():
+                assert error < bound, f"{op}: {region} differs by {error:.2f} on average"
+    finally:
+        os.remove(path)
+
+
+@params(
+    *[
+        (pix_fmt, size)
+        for pix_fmt in ["yuvj420p", "yuvj422p", "yuvj444p"]
+        for size in [(160, 96), (150, 110), (151, 109)]
+    ],
+    ("gray", (151, 109)),
+)
+def test_mjpeg_mixed_matches_cpu(pix_fmt, size):
+    """The Mixed backend decodes MJPEG in the usual JPEG chroma formats and in grayscale as the CPU
+    backend does, also at sizes that are not a multiple of the JPEG blocks, and reads the right
+    frames after a seek and when the last frame is read again after the end of the stream.
+
+    For 4:2:2 and 4:4:4, NVDEC leaves the last row of its 4:2:0 chroma unwritten when that plane
+    has an odd number of rows: heights 110 and 109 (% 4 is 2 and 1). The odd height also checks
+    the layout of NVDEC's odd-height surfaces (the chroma plane starts after an even number of
+    rows) and that the conversion writes no row outside the frame."""
+    skip_if_m60()
+    width, height = size
+    data = np.frombuffer(
+        make_mjpeg_video(width, height, pix_fmt, num_frames=24, step=2), dtype=np.uint8
+    )
+    frames = [20, 3, 23, 23]  # read as 3, 20 (a seek), 23 and 23 again (back from the end)
+
+    @pipeline_def(batch_size=1, num_threads=1, device_id=0)
+    def pipeline():
+        video = fn.external_source(source=lambda: [data], dtype=types.UINT8)
+        return (
+            fn.decoders.video(video, device="mixed", frames=frames),
+            fn.decoders.video(video, device="mixed"),  # all the frames, in a row
+            fn.decoders.video(video, device="cpu", frames=frames),
+        )
+
+    outputs, error, stderr = run_capturing_stderr(pipeline().run)
+    sys.stderr.write(stderr)
+    if error is not None:
+        # NVDEC may not support JPEG in this chroma format (4:2:2 and 4:4:4 depend on the GPU), or
+        # at all: the decoder warns so, and then can't be created
+        if "is not supported by NVDEC on this platform" in stderr:
+            raise SkipTest(f"NVDEC does not support {pix_fmt} JPEG on this GPU")
+        raise error
+    selected, sequential, cpu = outputs
+    selected = np.array(selected.as_cpu()[0])
+    sequential = np.array(sequential.as_cpu()[0])
+    cpu = np.array(cpu[0])
+    assert selected.shape == cpu.shape == (len(frames), height, width, 3)
+    # The frames read after the seeks are those of a sequential read, exactly
+    np.testing.assert_array_equal(selected, sequential[frames])
+    # The two JPEG decoders differ a little, and the GPU output has 4:2:0 chroma: on this smooth
+    # pattern, that is a few levels at most
+    diff = np.abs(selected.astype(np.int16) - cpu.astype(np.int16))
+    if width % 2:
+        # At an odd width, the encoder makes the last chroma sample stand out from the pattern, and
+        # the GPU conversion and FFmpeg upsample it differently in the last columns; the rest
+        # differs a little more
+        edge, diff = diff[:, :, -8:], diff[:, :, :-8]
+        assert edge.mean() < 6, f"last columns: mean {edge.mean():.3f}"
+        assert diff.max() <= 10 and diff.mean() < 1, f"max {diff.max()}, mean {diff.mean():.3f}"
+    else:
+        assert diff.max() <= 6 and diff.mean() < 1, f"max {diff.max()}, mean {diff.mean():.3f}"
 
 
 def assert_unsupported_cpu_codec(run_pipeline):

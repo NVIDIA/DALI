@@ -73,11 +73,19 @@ class DLL_PUBLIC FramesDecoderCpu : public FramesDecoderBase {
    */
   static bool IsCodecSupported(AVCodecID codec_id, bool warn = true);
 
+  /// Why this decoder can't decode the codec (see IsCodecSupported), or an empty string if it can
+  static std::string UnsupportedCodecReason(AVCodecID codec_id);
+
   /**
    * @brief The codecs for which `IsCodecSupported` is true: a codec is supported if and only if it
    *        is on this list, which can be used from any thread.
    */
   static std::vector<AVCodecID> SupportedCodecs();
+
+  /// UnsupportedCodecReason (the pixel format doesn't matter on the CPU); doesn't warn.
+  static std::string UnsupportedStreamReason(AVCodecID codec_id, AVPixelFormat /*pix_fmt*/) {
+    return UnsupportedCodecReason(codec_id);
+  }
 
  protected:
   bool SelectVideoStream(int stream_id = -1) override;
