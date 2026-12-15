@@ -1,4 +1,4 @@
-// Copyright (c) 2023-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <climits>
 #include <string>
 #include <vector>
 
@@ -25,16 +26,20 @@ template <typename T>
 __device__ unsigned int read_lastpix(unsigned char *compressed_tile) {
   unsigned int lastpix = 0;
   for (size_t i = 0; i < sizeof(T); ++i) {
-    unsigned char bytevalue = compressed_tile[i];
+    unsigned int bytevalue = compressed_tile[i];
     lastpix = lastpix | (bytevalue << ((sizeof(T) - i - 1) << 3));
   }
   return lastpix;
 }
 
 template <typename T>
-__global__ void rice_decompress(unsigned char *compressed_data, T *uncompressed_data,
-                                const int64_t *tile_offset, const int64_t *tile_size, int blocksize,
-                                int64_t tiles, int64_t maxtilelen, double bscale, double bzero) {
+__device__ bool rice_decompress_tile(unsigned char *compressed_tile, int64_t compressed_size,
+                                     T *uncompressed_data, int64_t tile_size, int blocksize,
+                                     double bscale, double bzero) {
+  // Include both the initial pixel and the first Rice block header.
+  if (compressed_size <= static_cast<int64_t>(sizeof(T)))
+    return false;
+  const unsigned char *tile_end = compressed_tile + compressed_size;
   const int fsbits[3] = {3, 4, 5};
   const int fsmax[3] = {6, 14, 25};
   const int nonzero_count[256] = {
@@ -48,102 +53,126 @@ __global__ void rice_decompress(unsigned char *compressed_data, T *uncompressed_
       8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
       8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8};
 
+  int k;
+  int64_t i, imax;
+  int fs;
+  int64_t nbits, nzero;
+  unsigned int b, diff, lastpix;
+  int bbits, bytelog2;
+
+  bytelog2 = 0;
+  for (int i = sizeof(T); i > 1; i >>= 1) {
+    ++bytelog2;
+  }
+  bbits = 1 << fsbits[bytelog2];
+
+  lastpix = read_lastpix<T>(compressed_tile);
+  compressed_tile += sizeof(T);
+  b = *compressed_tile++;
+
+  nbits = 8;
+  for (i = 0; i < tile_size;) {
+    nbits -= fsbits[bytelog2];
+    while (nbits < 0) {
+      if (compressed_tile == tile_end)
+        return false;
+      b = (b << 8) | (*compressed_tile++);
+      nbits += 8;
+    }
+    fs = static_cast<int>(b >> nbits) - 1;
+    if (fs > fsmax[bytelog2])
+      return false;
+
+    b &= (1 << nbits) - 1;
+    imax = i + (blocksize < tile_size - i ? blocksize : tile_size - i);
+    if (fs < 0) {
+      for (; i < imax; i++) {
+        uncompressed_data[i] = lastpix;
+      }
+    } else if (fs == fsmax[bytelog2]) {
+      for (; i < imax; i++) {
+        k = bbits - nbits;
+        diff = nbits ? b << k : 0;
+        for (k -= 8; k >= 0; k -= 8) {
+          if (compressed_tile == tile_end)
+            return false;
+          b = *compressed_tile++;
+          diff |= b << k;
+        }
+        if (nbits > 0) {
+          if (compressed_tile == tile_end)
+            return false;
+          b = *compressed_tile++;
+          diff |= b >> (-k);
+          b &= (1 << nbits) - 1;
+        } else {
+          b = 0;
+        }
+
+        if ((diff & 1) == 0) {
+          diff = diff >> 1;
+        } else {
+          diff = ~(diff >> 1);
+        }
+        uncompressed_data[i] = diff + lastpix;
+        lastpix = uncompressed_data[i];
+      }
+    } else {
+      for (; i < imax; i++) {
+        while (b == 0) {
+          nbits += 8;
+          if (compressed_tile == tile_end)
+            return false;
+          b = *compressed_tile++;
+        }
+        nzero = nbits - nonzero_count[b];
+        if (nzero > (UINT_MAX >> fs))
+          return false;
+        nbits -= nzero + 1;
+        b ^= 1 << nbits;
+        nbits -= fs;
+        while (nbits < 0) {
+          if (compressed_tile == tile_end)
+            return false;
+          b = (b << 8) | (*compressed_tile++);
+          nbits += 8;
+        }
+        diff = (static_cast<unsigned int>(nzero) << fs) | (b >> nbits);
+        b &= (1 << nbits) - 1;
+
+        if ((diff & 1) == 0) {
+          diff = diff >> 1;
+        } else {
+          diff = ~(diff >> 1);
+        }
+        uncompressed_data[i] = diff + lastpix;
+        lastpix = uncompressed_data[i];
+      }
+    }
+  }
+
+  if (bscale != 1. || bzero != 0.) {
+    for (int64_t j = 0; j < tile_size; ++j) {
+      uncompressed_data[j] = static_cast<std::make_signed_t<T>>(
+          static_cast<std::make_signed_t<T>>(uncompressed_data[j]) * bscale + bzero);
+    }
+  }
+  return true;
+}
+
+template <typename T>
+__global__ void rice_decompress(unsigned char *compressed_data, T *uncompressed_data,
+                                const int64_t *tile_offset, const int64_t *tile_size, int blocksize,
+                                int64_t tiles, int64_t maxtilelen, double bscale, double bzero,
+                                int *error) {
   int index = blockIdx.x * blockDim.x + threadIdx.x;
   int stride = blockDim.x * gridDim.x;
   for (int64_t tile = index; tile < tiles; tile += stride) {
-    unsigned char *compressed_tile = compressed_data + tile_offset[tile];
-    int i, imax, k;
-    int nbits, nzero, fs;
-    unsigned int b, diff, lastpix;
-    int bbits, bytelog2;
-    int64_t beg;
-
-    bytelog2 = 0;
-    for (int i = sizeof(T); i > 1; i >>= 1) {
-      ++bytelog2;
-    }
-    bbits = 1 << fsbits[bytelog2];
-
-    lastpix = read_lastpix<T>(compressed_tile);
-    compressed_tile += sizeof(T);
-    b = *compressed_tile++;
-
-    beg = tile * maxtilelen;
-    nbits = 8;
-    for (i = 0; i < tile_size[tile];) {
-      nbits -= fsbits[bytelog2];
-      while (nbits < 0) {
-        b = (b << 8) | (*compressed_tile++);
-        nbits += 8;
-      }
-      fs = (b >> nbits) - 1;
-
-      b &= (1 << nbits) - 1;
-      imax = i + blocksize;
-      if (imax > tile_size[tile]) {
-        imax = tile_size[tile];
-      }
-      if (fs < 0) {
-        for (; i < imax; i++) {
-          uncompressed_data[beg + i] = lastpix;
-        }
-      } else if (fs == fsmax[bytelog2]) {
-        for (; i < imax; i++) {
-          k = bbits - nbits;
-          diff = b << k;
-          for (k -= 8; k >= 0; k -= 8) {
-            b = *compressed_tile++;
-            diff |= b << k;
-          }
-          if (nbits > 0) {
-            b = *compressed_tile++;
-            diff |= b >> (-k);
-            b &= (1 << nbits) - 1;
-          } else {
-            b = 0;
-          }
-
-          if ((diff & 1) == 0) {
-            diff = diff >> 1;
-          } else {
-            diff = ~(diff >> 1);
-          }
-          uncompressed_data[beg + i] = diff + lastpix;
-          lastpix = uncompressed_data[beg + i];
-        }
-      } else {
-        for (; i < imax; i++) {
-          while (b == 0) {
-            nbits += 8;
-            b = *compressed_tile++;
-          }
-          nzero = nbits - nonzero_count[b];
-          nbits -= nzero + 1;
-          b ^= 1 << nbits;
-          nbits -= fs;
-          while (nbits < 0) {
-            b = (b << 8) | (*compressed_tile++);
-            nbits += 8;
-          }
-          diff = (nzero << fs) | (b >> nbits);
-          b &= (1 << nbits) - 1;
-
-          if ((diff & 1) == 0) {
-            diff = diff >> 1;
-          } else {
-            diff = ~(diff >> 1);
-          }
-          uncompressed_data[beg + i] = diff + lastpix;
-          lastpix = uncompressed_data[beg + i];
-        }
-      }
-    }
-
-    if (bscale != 1. || bzero != 0.) {
-      for (int j = 0; j < tile_size[tile]; ++j) {
-        uncompressed_data[beg + j] = static_cast<std::make_signed_t<T>>(
-            static_cast<std::make_signed_t<T>>(uncompressed_data[beg + j]) * bscale + bzero);
-      }
+    if (!rice_decompress_tile(compressed_data + tile_offset[tile],
+                               tile_offset[tile + 1] - tile_offset[tile],
+                               uncompressed_data + tile * maxtilelen, tile_size[tile], blocksize,
+                               bscale, bzero)) {
+      atomicExch(error, 1);
     }
   }
 }
@@ -154,6 +183,10 @@ void FitsReaderGPU::RunImpl(Workspace &ws) {
   TensorList<CPUBackend> sample_list_cpu;
 
   kernels::DynamicScratchpad s(ws.stream());
+  int *errors_gpu = s.AllocateGPU<int>(num_outputs * batch_size);
+  int *errors_cpu = s.AllocatePinned<int>(num_outputs * batch_size);
+  bool any_compressed = false;
+  CUDA_CALL(cudaMemsetAsync(errors_gpu, 0, num_outputs * batch_size * sizeof(int), ws.stream()));
 
   for (int output_idx = 0; output_idx < num_outputs; output_idx++) {
     auto &output = ws.Output<GPUBackend>(output_idx);
@@ -172,6 +205,7 @@ void FitsReaderGPU::RunImpl(Workspace &ws) {
     }
 
     if (compressed) {
+      any_compressed = true;
       /* Temporary buffer must be used for doing H2D copy.
       Otherwise, if we copy  straight from a buffer that is pinned and
       uses host order the data might  be cobbled during H2D copy.
@@ -199,26 +233,38 @@ void FitsReaderGPU::RunImpl(Workspace &ws) {
               static_cast<uint8_t *>(sample_list_gpu.raw_mutable_tensor(sample_id)),
               static_cast<uint8_t *>(output.raw_mutable_tensor(sample_id)), tile_offset_cuda,
               tile_size_cuda, sample.header[output_idx].blocksize, header.rows, header.maxtilelen,
-              header.bscale, header.bzero);
+              header.bscale, header.bzero, errors_gpu + output_idx * batch_size + sample_id);
           CUDA_CALL(cudaGetLastError());
         } else if (sample.header[output_idx].bytepix == 2) {
           rice_decompress<uint16_t><<<numBlocks, blockSize, 0, ws.stream()>>>(
               static_cast<uint8_t *>(sample_list_gpu.raw_mutable_tensor(sample_id)),
               static_cast<uint16_t *>(output.raw_mutable_tensor(sample_id)), tile_offset_cuda,
               tile_size_cuda, sample.header[output_idx].blocksize, header.rows, header.maxtilelen,
-              header.bscale, header.bzero);
+              header.bscale, header.bzero, errors_gpu + output_idx * batch_size + sample_id);
           CUDA_CALL(cudaGetLastError());
         } else {
           rice_decompress<uint32_t><<<numBlocks, blockSize, 0, ws.stream()>>>(
               static_cast<uint8_t *>(sample_list_gpu.raw_mutable_tensor(sample_id)),
               static_cast<uint32_t *>(output.raw_mutable_tensor(sample_id)), tile_offset_cuda,
               tile_size_cuda, sample.header[output_idx].blocksize, header.rows, header.maxtilelen,
-              header.bscale, header.bzero);
+              header.bscale, header.bzero, errors_gpu + output_idx * batch_size + sample_id);
           CUDA_CALL(cudaGetLastError());
         }
       }
     } else {
       output.Copy(sample_list_cpu, ws.stream());
+    }
+  }
+  if (any_compressed) {
+    CUDA_CALL(cudaMemcpyAsync(errors_cpu, errors_gpu, num_outputs * batch_size * sizeof(int),
+                              cudaMemcpyDeviceToHost, ws.stream()));
+    CUDA_CALL(cudaStreamSynchronize(ws.stream()));
+    for (int output_idx = 0; output_idx < num_outputs; ++output_idx) {
+      for (int sample_id = 0; sample_id < batch_size; ++sample_id) {
+        DALI_ENFORCE(!errors_cpu[output_idx * batch_size + sample_id],
+                     make_string("Invalid or truncated FITS Rice tile. File: ",
+                                 GetSample(sample_id).filename, ", output: ", output_idx));
+      }
     }
   }
 }

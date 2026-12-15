@@ -1,4 +1,4 @@
-// Copyright (c) 2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -34,11 +34,28 @@ void FitsLoaderGPU::ReadDataFromHDU(const fits::FitsHandle& current_file,
   Index nelem = header.size();
 
   if (header.compressed) {
+    fitsfile *fptr = current_file;
+    DALI_ENFORCE(fptr->Fptr->compress_type == RICE_1,
+                 "GPU FITS reader supports only RICE_1 compression.");
+    DALI_ENFORCE((header.bytepix == 1 || header.bytepix == 2 || header.bytepix == 4) &&
+                     header.bytepix == static_cast<int64_t>(header.type_info->size()) &&
+                     header.zbitpix == 8 * header.bytepix,
+                 "Invalid FITS Rice BYTEPIX: must match the integer image element size.");
+    DALI_ENFORCE(header.blocksize > 0, "FITS Rice BLOCKSIZE must be positive.");
     vector<uint8_t> raw_data;
     dali::TensorShape<-1> shape;
 
     fits::ExtractUndecodedData(current_file, raw_data, target.tile_offset[output_idx],
                                target.tile_size[output_idx], header.rows, &status);
+
+    // The kernel places tile t at t * maxtilelen in the output tensor.
+    DALI_ENFORCE(header.maxtilelen > 0, "Invalid FITS Rice tile length.");
+    for (int64_t tile = 0; tile < header.rows; ++tile) {
+      auto tile_size = target.tile_size[output_idx][tile];
+      DALI_ENFORCE(tile_size > 0 && tile_size <= header.maxtilelen && tile_size <= nelem &&
+                       tile <= (nelem - tile_size) / header.maxtilelen,
+                   "FITS Rice tile exceeds the output image bounds.");
+    }
 
     shape.shape.push_back(raw_data.size());
     target.data[output_idx].Resize(shape, DALI_UINT8);

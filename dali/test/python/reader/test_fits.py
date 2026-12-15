@@ -1,4 +1,4 @@
-# Copyright (c) 2020-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -23,6 +23,7 @@ import numpy as np
 import tempfile
 import random
 from nose2.tools import params
+from nose_utils import assert_raises
 from test_utils import to_array, get_dali_extra_path
 from numpy.testing import assert_array_equal
 
@@ -256,3 +257,75 @@ def test_concurrent_pipelines(device):
                 expected_output = pipeline_output
             else:
                 assert np.all(pipeline_output[0].as_array() == expected_output[0].as_array())
+
+
+def _write_rice_image(filename, dtype, mode):
+    shape = (2, 320)
+    if mode == "constant":
+        data = np.full(shape, 42, dtype=dtype)
+    elif mode == "ramp":
+        data = np.arange(np.prod(shape)).astype(dtype).reshape(shape)
+    else:
+        rng = np.random.default_rng(42)
+        limits = np.iinfo(dtype)
+        data = rng.integers(limits.min, limits.max, size=shape, dtype=dtype)
+    fits.HDUList(
+        [fits.PrimaryHDU(), fits.CompImageHDU(data, compression_type="RICE_1", tile_shape=(1, 320))]
+    ).writeto(filename, overwrite=True)
+    return data
+
+
+def _read_rice_image(filename):
+    pipe = FitsReaderPipeline(
+        path="",
+        files=[filename],
+        device="gpu",
+        batch_size=1,
+        num_threads=1,
+        device_id=0,
+        prefetch_queue_depth=1,
+    )
+    return to_array(pipe.run()[0][0])
+
+
+@params((np.uint8, 2), (np.uint8, 4), (np.int16, 1), (np.int16, 4), (np.int32, 1), (np.int32, 2))
+def test_rice_mismatched_bytepix(dtype, bytepix):
+    with tempfile.TemporaryDirectory() as root:
+        filename = os.path.join(root, "image.fits")
+        expected = _write_rice_image(filename, dtype, "ramp")
+        assert_array_equal(_read_rice_image(filename), expected)
+        with fits.open(filename, mode="update", disable_image_compression=True) as hdus:
+            assert hdus[1].header["ZNAME2"] == "BYTEPIX"
+            hdus[1].header["ZVAL2"] = bytepix
+        with assert_raises(RuntimeError, glob="*Invalid FITS Rice BYTEPIX*"):
+            _read_rice_image(filename)
+
+
+@params(*itertools.product([np.uint8, np.int16, np.int32], ["constant", "ramp", "random"]))
+def test_rice_truncated_tile(dtype, mode):
+    with tempfile.TemporaryDirectory() as root:
+        filename = os.path.join(root, "image.fits")
+        expected = _write_rice_image(filename, dtype, mode)
+        assert_array_equal(_read_rice_image(filename), expected)
+        with fits.open(filename, disable_image_compression=True) as hdus:
+            table = hdus[1]
+            assert table.header["TFORM1"].startswith("1PB")
+            data_offset = table.fileinfo()["datLoc"]
+            row_size = table.header["NAXIS1"]
+            tile_lengths = [len(tile) for tile in table.data["COMPRESSED_DATA"]]
+        # Shorten each tile separately: the first must not consume the next tile,
+        # and the last must not read beyond the compressed allocation.
+        with open(filename, "rb") as f:
+            original = f.read()
+        for tile_idx, tile_length in enumerate(tile_lengths):
+            itemsize = np.dtype(dtype).itemsize
+            cuts = {0, itemsize, itemsize + 1, tile_length // 2, tile_length - 1}
+            for length in sorted(cuts):
+                if length >= tile_length:
+                    continue
+                with open(filename, "wb") as f:
+                    f.write(original)
+                    f.seek(data_offset + tile_idx * row_size)
+                    f.write(length.to_bytes(4, "big"))
+                with assert_raises(RuntimeError, glob="*Invalid or truncated FITS Rice tile*"):
+                    _read_rice_image(filename)
