@@ -51,6 +51,14 @@ set_platform_params() {
     arch=$(uname -m)
     compute_cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader -i 0)
     case "${arch}/${compute_cap}" in
+        x86_64/10.7)  # Fractal Rubin
+            CPU_LIST="0-63,128-191"
+            NUM_CORES=126
+            HW_LOAD=0.25
+            MIN_PERF=22000
+            MIN_PERF_NDD=16000
+            BATCH_SIZE=424
+            ;;
         x86_64/*)  # x86 + any GPU (tuned on Hopper)
             CPU_LIST="0-127"
             NUM_CORES=70
