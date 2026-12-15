@@ -39,8 +39,8 @@ __device__ unsigned int read_lastpix(const unsigned char *compressed_tile) {
  *         or contains an invalid Rice code.
  */
 template <typename T>
-__device__ int64_t rice_decode_tile(const unsigned char *compressed_tile, int64_t compressed_size,
-                                    T *uncompressed_data, int64_t tile_size, int blocksize) {
+__device__ int64_t RiceDecodeTile(const unsigned char *compressed_tile, int64_t compressed_size,
+                                  T *uncompressed_data, int64_t tile_size, int blocksize) {
   // Include both the initial pixel and the first Rice block header.
   if (compressed_size <= static_cast<int64_t>(sizeof(T)))
     return 0;
@@ -174,9 +174,9 @@ __global__ void rice_decompress(const unsigned char *compressed_data, T *uncompr
   int stride = blockDim.x * gridDim.x;
   for (int64_t tile = index; tile < tiles; tile += stride) {
     T *tile_data = uncompressed_data + tile * maxtilelen;
-    int64_t decoded = rice_decode_tile(compressed_data + tile_offset[tile],
-                                       tile_offset[tile + 1] - tile_offset[tile], tile_data,
-                                       tile_size[tile], blocksize);
+    int64_t decoded = RiceDecodeTile(compressed_data + tile_offset[tile],
+                                     tile_offset[tile + 1] - tile_offset[tile], tile_data,
+                                     tile_size[tile], blocksize);
     if (bscale != 1. || bzero != 0.) {
       for (int64_t j = 0; j < decoded; ++j) {
         tile_data[j] = static_cast<std::make_signed_t<T>>(

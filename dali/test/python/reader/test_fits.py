@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import enum
 import itertools
 import os
 import sys
@@ -259,21 +260,29 @@ def test_concurrent_pipelines(device):
                 assert np.all(pipeline_output[0].as_array() == expected_output[0].as_array())
 
 
+class RiceData(enum.Enum):
+    CONSTANT = "constant"
+    RAMP = "ramp"
+    RANDOM = "random"
+    # Alternating type limits, which produce the largest differences between pixels.
+    EXTREMES = "extremes"
+
+
 def _write_rice_image(filename, dtype, mode):
     shape = (2, 320)
-    if mode == "constant":
+    limits = np.iinfo(dtype)
+    if mode is RiceData.CONSTANT:
         data = np.full(shape, 42, dtype=dtype)
-    elif mode == "ramp":
+    elif mode is RiceData.RAMP:
         data = np.arange(np.prod(shape)).astype(dtype).reshape(shape)
-    elif mode == "extremes":
-        # Alternate the type limits to produce the largest differences between pixels.
-        limits = np.iinfo(dtype)
+    elif mode is RiceData.RANDOM:
+        rng = np.random.default_rng(42)
+        data = rng.integers(limits.min, limits.max, size=shape, dtype=dtype, endpoint=True)
+    elif mode is RiceData.EXTREMES:
         data = np.where(np.arange(np.prod(shape)) % 2, limits.max, limits.min)
         data = data.astype(dtype).reshape(shape)
     else:
-        rng = np.random.default_rng(42)
-        limits = np.iinfo(dtype)
-        data = rng.integers(limits.min, limits.max, size=shape, dtype=dtype, endpoint=True)
+        raise ValueError(f"Unknown Rice test data mode: {mode!r}.")
     fits.HDUList(
         [fits.PrimaryHDU(), fits.CompImageHDU(data, compression_type="RICE_1", tile_shape=(1, 320))]
     ).writeto(filename, overwrite=True)
@@ -296,7 +305,7 @@ def _read_rice_image(filename, device="gpu"):
 @cartesian_params(
     ["cpu", "gpu"],
     [np.uint8, np.int16, np.int32],
-    ["constant", "ramp", "random", "extremes"],
+    list(RiceData),
 )
 def test_rice_valid_image(device, dtype, mode):
     with tempfile.TemporaryDirectory() as root:
@@ -311,7 +320,7 @@ def test_rice_valid_image(device, dtype, mode):
 def test_rice_mismatched_bytepix(dtype, bytepix):
     with tempfile.TemporaryDirectory() as root:
         filename = os.path.join(root, "image.fits")
-        expected = _write_rice_image(filename, dtype, "ramp")
+        expected = _write_rice_image(filename, dtype, RiceData.RAMP)
         assert_array_equal(_read_rice_image(filename), expected)
         with fits.open(filename, mode="update", disable_image_compression=True) as hdus:
             assert hdus[1].header["ZNAME2"] == "BYTEPIX"
@@ -320,21 +329,26 @@ def test_rice_mismatched_bytepix(dtype, bytepix):
             _read_rice_image(filename)
 
 
-def _check_truncated_tile(output, expected, tile_idx):
+def _check_truncated_tile(output, expected, tile_idx, length):
     # Each tile is one row. Other tiles must be intact. The truncated tile must be decoded only
     # up to the end of its compressed data (never from the next tile or past the buffer), and
     # the rest of it must be filled with zeros.
     other = np.arange(expected.shape[0]) != tile_idx
     assert_array_equal(output[other], expected[other])
     row, expected_row = output[tile_idx], expected[tile_idx]
+    if length <= expected.dtype.itemsize:
+        # Too short to hold both the initial pixel and the first block header: nothing to decode.
+        assert np.all(row == 0), f"Tile {tile_idx} cut to {length} bytes is not all zeros."
+        return
     mismatch = np.flatnonzero(row != expected_row)
     if mismatch.size:
-        assert np.all(
-            row[mismatch[0] :] == 0
-        ), f"Tile {tile_idx} is not zero-filled after the error."
+        first = mismatch[0]
+        assert np.all(row[first:] == 0), f"Tile {tile_idx} is not zero-filled after pixel {first}."
 
 
-@cartesian_params([np.uint8, np.int16, np.int32], ["constant", "ramp", "random"])
+@cartesian_params(
+    [np.uint8, np.int16, np.int32], [RiceData.CONSTANT, RiceData.RAMP, RiceData.RANDOM]
+)
 def test_rice_truncated_tile(dtype, mode):
     with tempfile.TemporaryDirectory() as root:
         filename = os.path.join(root, "image.fits")
@@ -361,4 +375,4 @@ def test_rice_truncated_tile(dtype, mode):
                     f.seek(data_offset + tile_idx * row_size)
                     f.write(length.to_bytes(4, "big"))
                 output = _read_rice_image(filename)
-                _check_truncated_tile(output, expected, tile_idx)
+                _check_truncated_tile(output, expected, tile_idx, length)
