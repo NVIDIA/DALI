@@ -1,5 +1,5 @@
 diff --git a/recipe/build.sh b/recipe/build.sh
-index 3ac3249..639b9ff 100755
+index 3ac3249..e2eb9ed 100755
 --- a/recipe/build.sh
 +++ b/recipe/build.sh
 @@ -48,13 +48,18 @@ if [ -z "${targetsDir+x}" ]; then
@@ -21,11 +21,10 @@ index 3ac3249..639b9ff 100755
 +rm -rf third_party/cvcuda
  
  export CXXFLAGS="$CXXFLAGS -isystem $PREFIX/include/opencv4"
-@@ -107,8 +112,11 @@ fi
+@@ -107,8 +112,10 @@ fi
  # https://docs.nvidia.com/deeplearning/dali/user-guide/docs/compilation.html#optional-cmake-build-parameters
  cmake ${CMAKE_ARGS} \
    -GNinja \
-+  -DBUILD_FOR_CONDA=ON \
 +  -DDALI_BUILD_FLAVOR="${NVIDIA_DALI_BUILD_FLAVOR}" \
 +  -DTIMESTAMP="${DALI_TIMESTAMP}" \
    -DBUILD_AWSSDK=ON \
@@ -34,7 +33,7 @@ index 3ac3249..639b9ff 100755
    -DBUILD_CFITSIO=ON \
    -DBUILD_CUFILE=ON \
    -DBUILD_CVCUDA=ON \
-@@ -124,7 +132,7 @@ cmake ${CMAKE_ARGS} \
+@@ -124,7 +131,7 @@ cmake ${CMAKE_ARGS} \
    -DBUILD_NVOF=ON \
    -DBUILD_NVTX=ON \
    -DBUILD_OPENCV=ON \
@@ -44,7 +43,7 @@ index 3ac3249..639b9ff 100755
    -DBUILD_WITH_LSAN=OFF \
    -DBUILD_WITH_UBSAN=OFF \
 diff --git a/recipe/recipe.yaml b/recipe/recipe.yaml
-index 675c252..78d6591 100644
+index 331fe3b..78d6591 100644
 --- a/recipe/recipe.yaml
 +++ b/recipe/recipe.yaml
 @@ -1,7 +1,11 @@
@@ -132,45 +131,3 @@ index 675c252..78d6591 100644
      requirements:
        ignore_run_exports:
          by_name:
-diff --git a/.ci_support/linux_64_c_stdlib_version2.17cuda_compiler_version12.9cxx_compiler_version14.yaml b/.ci_support/linux_64_c_stdlib_version2.17cuda_compiler_version12.9cxx_compiler_version14.yaml
-index 55f8137..2d3b82e 100644
---- a/.ci_support/linux_64_c_stdlib_version2.17cuda_compiler_version12.9cxx_compiler_version14.yaml
-+++ b/.ci_support/linux_64_c_stdlib_version2.17cuda_compiler_version12.9cxx_compiler_version14.yaml
-@@ -37,13 +37,13 @@ libboost_headers:
- libcst:
- - '>=1.8,<2.0'
- libcvcuda:
--- 0.16.*
-+- 0.19.*
- libjpeg_turbo:
- - '3'
- libnvcomp:
--- 5.3.0.*
-+- 6.0.*
- libnvimgcodec:
--- 0.9.*
-+- 0.10.*
- libopencv:
- - 4.13.*
- libprotobuf:
-diff --git a/.ci_support/linux_64_c_stdlib_version2.28cuda_compiler_version13.4cxx_compiler_version15.yaml b/.ci_support/linux_64_c_stdlib_version2.28cuda_compiler_version13.4cxx_compiler_version15.yaml
-index ff66761..260b779 100644
---- a/.ci_support/linux_64_c_stdlib_version2.28cuda_compiler_version13.4cxx_compiler_version15.yaml
-+++ b/.ci_support/linux_64_c_stdlib_version2.28cuda_compiler_version13.4cxx_compiler_version15.yaml
-@@ -37,13 +37,13 @@ libboost_headers:
- libcst:
- - '>=1.8,<2.0'
- libcvcuda:
--- 0.16.*
-+- 0.19.*
- libjpeg_turbo:
- - '3'
- libnvcomp:
--- 5.3.0.*
-+- 6.0.*
- libnvimgcodec:
--- 0.9.*
-+- 0.10.*
- libopencv:
- - 4.13.*
- libprotobuf:
