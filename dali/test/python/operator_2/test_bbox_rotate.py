@@ -14,10 +14,9 @@
 
 from pathlib import Path
 
-import cv2
 import numpy as np
 from nose2.tools import cartesian_params, params
-from nose_utils import assert_raises
+from nose_utils import assert_raises, attr
 from nvidia.dali import fn
 from nvidia.dali.pipeline import pipeline_def
 from nvidia.dali.types import DALIDataType
@@ -176,9 +175,12 @@ def draw_box(im: np.ndarray, boxes: np.ndarray):
     return np.array(impil)
 
 
+@attr("cv2")
 @params(0.4, 0.6)
 def test_cull_threshold(threshold):
     """Test box is removed below 0.6 threshold and kept above 0.4 threshold"""
+    import cv2
+
     angle = 45.0
     keep_size = True
 

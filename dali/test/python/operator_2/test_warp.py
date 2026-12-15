@@ -20,10 +20,10 @@ import nvidia.dali.types as types
 import numpy as np
 import math
 import os
-import cv2
 from sequences_test_utils import video_suite_helper, SampleDesc, ArgCb
 from test_utils import compare_pipelines
 import random
+from nose_utils import attr
 
 test_data_root = os.environ["DALI_EXTRA_PATH"]
 caffe_db_folder = os.path.join(test_data_root, "db", "lmdb")
@@ -57,6 +57,8 @@ def ToCVMatrix(matrix):
 
 
 def CVWarp(output_type, input_type, warp_matrix=None, inv_map=False):
+    import cv2
+
     def warp_fn(img, matrix):
         size = (320, 240)
         matrix = ToCVMatrix(matrix)
@@ -229,6 +231,7 @@ io_types = [
 ]
 
 
+@attr("cv2")
 def test_vs_cv():
     def impl(device, batch_size, use_input, otype, itype, inv_map):
         cv_pipeline = CVPipeline(batch_size, otype, itype, use_input, inv_map=inv_map)

@@ -14,11 +14,11 @@
 
 import nvidia.dali as dali
 import nvidia.dali.fn as fn
-import cv2
 import numpy as np
 import multiprocessing as mp
 import test_utils
 from nose2.tools import params
+from nose_utils import attr
 
 NUM_THREADS = mp.cpu_count()
 DEV_ID = 0
@@ -26,6 +26,8 @@ SEED = 1313
 
 
 def cv2_median_blur(dst, img, ksize, layout):
+    import cv2
+
     if layout[-1] == "C":
         cv2.medianBlur(img, ksize=ksize, dst=dst)
     else:
@@ -85,6 +87,7 @@ def ksize_src(bs, lo, hi, seed):
         yield ksize
 
 
+@attr("cv2")
 @params(
     (32, "HWC", np.uint8, 3, 9),
     (32, "CHW", np.float32, 4, 5),
@@ -117,6 +120,7 @@ def test_median_blur_vs_ocv(bs, layout, dtype, channels, max_ksize):
     test_utils.compare_pipelines(pipe1, pipe2, batch_size=bs, N_iterations=10)
 
 
+@attr("cv2")
 @params(
     (32, "HWC", np.uint8, 3, (7, 7)),
     (32, "CHW", np.float32, 4, 3),

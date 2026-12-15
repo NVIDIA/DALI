@@ -16,18 +16,20 @@ import os
 import math
 import itertools
 
-import cv2
 import numpy as np
 
 from nvidia.dali import pipeline_def, fn, types
 from test_utils import get_dali_extra_path, check_batch
 from nose2.tools import params
+from nose_utils import attr
 
 data_root = get_dali_extra_path()
 images_dir = os.path.join(data_root, "db", "single", "jpeg")
 
 
 def equalize_cv_baseline(img, layout):
+    import cv2
+
     if layout == "HW":
         return cv2.equalizeHist(img)
     if layout == "HWC":
@@ -57,6 +59,7 @@ def images_pipeline(layout, dev, equalize_op):
     return equalized, images
 
 
+@attr("cv2")
 @params(
     *tuple(
         itertools.product(
@@ -91,6 +94,7 @@ def test_image_pipeline(dev, layout_batch_size, equalize_op):
         check_batch(equalized, baseline, max_allowed_error=1)
 
 
+@attr("cv2")
 @params(("cpu",), ("gpu",))
 def test_multichannel(dev):
     sizes = [(200, 300), (700, 500), (1024, 200), (200, 1024), (1024, 1024)]

@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import cv2
 import numpy as np
 import nvidia.dali.fn as fn
 import os.path
@@ -21,6 +20,7 @@ import time
 from nose2.tools import params
 from nvidia.dali.pipeline.experimental import pipeline_def
 from nvidia.dali.types import DALIInterpType
+from nose_utils import attr
 
 test_data_root = os.environ["DALI_EXTRA_PATH"]
 data_dir = os.path.join(test_data_root, "db", "single", "jpeg")
@@ -62,6 +62,8 @@ def update_map(mode, shape, nimages=1):
 
 
 def _cv_remap(img, mapx, mapy):
+    import cv2
+
     return cv2.remap(img, mapx, mapy, cv2.INTER_NEAREST, cv2.BORDER_CONSTANT, 0)
 
 
@@ -107,6 +109,7 @@ class RemapTest(unittest.TestCase):
             "device_id": 0,
         }
 
+    @attr("cv2")
     @params("identity", "xflip", "yflip", "xyflip", "random")
     def test_remap(self, map_mode):
         maps = [update_map(mode=map_mode, shape=self.img_size, nimages=self.batch_size)]

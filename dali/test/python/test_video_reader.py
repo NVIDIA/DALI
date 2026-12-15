@@ -17,7 +17,6 @@ from nvidia.dali.data_node import DataNode
 import nvidia.dali.experimental.dynamic as ndd
 import numpy as np
 import os
-import cv2
 import atexit
 import enum
 import functools
@@ -30,7 +29,7 @@ import tempfile
 import unittest
 import uuid
 import warnings
-from nose_utils import assert_raises, assert_warns
+from nose_utils import assert_raises, assert_warns, attr
 from test_utils import check_output_pattern, get_dali_extra_path
 from nose2.tools import cartesian_params, params
 
@@ -84,6 +83,8 @@ def compare_frames(
     total_pixels = frame.size
     # More than threshold of the pixels differ in more than 2 steps
     if diff_pixels / total_pixels > threshold:
+        import cv2
+
         # Save the mismatched frames for inspection
         out_dir = tempfile.mkdtemp(prefix="dali_video_reader_mismatch_")
         frame_u8 = np.uint8(np.clip(np.round(frame), 0, 255))
@@ -556,6 +557,8 @@ PACKED_BFRAMES_AVI = os.path.join(
 def _opencv_frames(path):
     """Yields the frames of `path` (RGB) in display order, decoded by OpenCV, which is independent
     of the DALI decoders."""
+    import cv2
+
     cap = cv2.VideoCapture(path)
     try:
         while True:
@@ -594,6 +597,7 @@ def _identify_frame(frame, truth, mask):
     return int(np.abs(np.int16(frame[mask])[None] - truth).mean((1, 2)).argmin())
 
 
+@attr("cv2")
 def test_packed_bframes_avi_seek_shows_requested_frames():
     """MPEG-4 Part 2 in AVI goes through the stateful mpeg4_unpack_bframes bitstream filter,
     which holds back the B-frame of a packed P+B packet until the next packet. The GPU decoder
@@ -665,6 +669,7 @@ def _check_frames_shown(path, frames, video, truth, mask):
         assert shown == expected, f"{os.path.basename(path)}: frame {k} shows frame {shown}"
 
 
+@attr("cv2")
 @params(*AVI_WITH_BFRAMES)
 def test_avi_with_bframes_read_in_display_order(path):
     """The GPU reader returned the frames of an AVI file with B-frames in decoding order: it took
@@ -701,6 +706,7 @@ def test_avi_with_bframes_read_in_display_order(path):
             np.testing.assert_array_equal(video[-1], video[-2])
 
 
+@attr("cv2")
 @params(*itertools.product(AVI_WITH_BFRAMES, (True, False)))
 def test_avi_with_bframes_decoded_in_display_order(path, build_index):
     """As test_avi_with_bframes_read_in_display_order, for the video decoder: with an index, and

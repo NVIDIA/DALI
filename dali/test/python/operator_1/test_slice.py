@@ -15,7 +15,6 @@
 from nvidia.dali import Pipeline, pipeline_def, ops, fn, types
 import numpy as np
 import os
-import cv2
 from functools import partial
 from math import floor
 from test_utils import (
@@ -27,7 +26,7 @@ from test_utils import (
     as_array,
     dump_as_core_artifacts,
 )
-from nose_utils import assert_raises
+from nose_utils import assert_raises, attr
 from nose2.tools import params, cartesian_params
 
 test_data_root = get_dali_extra_path()
@@ -1208,6 +1207,8 @@ def test_wrong_backend_named_args():
 
 
 def to_cv_border_type(out_of_bounds_policy):
+    import cv2
+
     if out_of_bounds_policy in ["constant", "const", "pad"]:
         return cv2.BORDER_CONSTANT
     elif out_of_bounds_policy in ["clamp", "edge"]:
@@ -1222,12 +1223,15 @@ def to_cv_border_type(out_of_bounds_policy):
         raise ValueError(f"Invalid out_of_bounds_policy: {out_of_bounds_policy}")
 
 
+@attr("cv2")
 @cartesian_params(
     ("cpu", "gpu"),
     ("HWC", "CHW"),
     ("constant", "const", "pad", "clamp", "edge", "reflect", "reflect_1001", "reflect_101", "wrap"),
 )
 def test_border_modes(device, layout, out_of_bounds_policy):
+    import cv2
+
     @pipeline_def(batch_size=10, num_threads=4, device_id=0, seed=1234)
     def make_pipe():
         file, _ = fn.readers.file(

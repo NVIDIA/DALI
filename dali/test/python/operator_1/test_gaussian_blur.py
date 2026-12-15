@@ -18,7 +18,6 @@ import nvidia.dali.fn as fn
 
 
 import numpy as np
-import cv2
 from scipy.ndimage import convolve1d
 import os
 from nose_utils import assert_raises, raises, attr
@@ -84,6 +83,8 @@ def to_cv_win_size(window_size, axes=2, sigma=None):
 
 
 def gaussian_cv(image, sigma, window_size):
+    import cv2
+
     sigma_x, sigma_y = to_cv_sigma(sigma)
     window_size_cv = to_cv_win_size(window_size)
     # compute on floats and round like a sane person (in mathematically complicit way)
@@ -92,6 +93,8 @@ def gaussian_cv(image, sigma, window_size):
 
 
 def gaussian_baseline(image, sigma, window_size, axes=2, skip_axes=0, dtype=np.uint8):
+    import cv2
+
     sigma_xyz = to_cv_sigma(sigma, axes)
     win_xyz = to_cv_win_size(window_size, axes, sigma)
     filters = [cv2.getGaussianKernel(win_xyz[i], sigma_xyz[i]) for i in range(axes)]
@@ -134,6 +137,7 @@ def check_gaussian_blur(batch_size, sigma, window_size, op_type="cpu"):
         check_batch(result, baseline_cv, batch_size, max_allowed_error=1, expected_layout="HWC")
 
 
+@attr("cv2")
 def test_image_gaussian_blur():
     for dev in ["cpu", "gpu"]:
         for sigma in [1.0]:
@@ -145,7 +149,7 @@ def test_image_gaussian_blur():
         yield check_gaussian_blur, 10, None, 11, dev
 
 
-@attr("slow")
+@attr("slow", "cv2")
 def slow_test_image_gaussian_blur():
     for dev in ["cpu", "gpu"]:
         for sigma in [1.0, [1.0, 2.0]]:
@@ -274,6 +278,7 @@ def generate_generic_cases(dev, t_in, t_out):
         )
 
 
+@attr("cv2")
 def test_generic_gaussian_blur():
     for dev in ["cpu", "gpu"]:
         for t_in, t_out in [
@@ -284,6 +289,7 @@ def test_generic_gaussian_blur():
             yield from generate_generic_cases(dev, t_in, t_out)
 
 
+@attr("cv2")
 def test_one_sized_extent():
     for dev in ["cpu", "gpu"]:
         for shape, layout in [
@@ -309,7 +315,7 @@ def test_one_sized_extent():
             )
 
 
-@attr("slow")
+@attr("slow", "cv2")
 def slow_test_generic_gaussian_blur():
     for dev in ["cpu", "gpu"]:
         for t_in in [np.uint8, np.int32, np.float32]:
@@ -364,6 +370,7 @@ def check_per_sample_gaussian_blur(
 
 
 # TODO(klecki): consider checking mixed ArgumentInput/Scalar value cases
+@attr("cv2")
 def test_per_sample_gaussian_blur():
     for dev in ["cpu", "gpu"]:
         for shape, layout, axes in shape_layout_axes_cases:

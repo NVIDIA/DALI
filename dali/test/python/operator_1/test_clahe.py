@@ -18,7 +18,6 @@ from nvidia.dali import fn, types
 from nvidia.dali.pipeline import pipeline_def
 from test_utils import get_dali_extra_path
 from nose_utils import SkipTest, attr
-import cv2
 import nvidia.dali as dali
 
 # Thresholds for synthetic/simple images
@@ -40,6 +39,8 @@ test_data_root = get_dali_extra_path()
 
 def get_test_images():
     """Load test images from DALI_extra for CLAHE testing"""
+    import cv2
+
     test_images = {}
 
     # Load natural images from DALI_extra
@@ -82,6 +83,8 @@ def get_test_images():
 
 def apply_opencv_clahe(image, tiles_x=8, tiles_y=8, clip_limit=2.0, luma_only=True):
     """Apply OpenCV CLAHE to an image with enhanced precision"""
+    import cv2
+
     clahe = cv2.createCLAHE(clipLimit=float(clip_limit), tileGridSize=(tiles_x, tiles_y))
 
     if len(image.shape) == 3:
@@ -338,6 +341,7 @@ def test_clahe_different_tile_configurations():
             assert enhanced.dtype == np.uint8
 
 
+@attr("cv2")
 def test_clahe_opencv_comparison_gpu():
     """Test CLAHE GPU implementation against OpenCV with MSE/MAE assertions."""
     test_images = get_test_images()
@@ -415,6 +419,7 @@ def test_clahe_gpu_luma_only_false_guard():
         ), f"Unexpected exception text: {error_msg}"
 
 
+@attr("cv2")
 def test_clahe_opencv_comparison_cpu():
     """Test CLAHE CPU implementation against OpenCV with MSE/MAE assertions."""
     test_images = get_test_images()
@@ -442,6 +447,7 @@ def test_clahe_opencv_comparison_cpu():
         print(f"✓ CPU {test_name}: MSE={mse:.3f}, MAE={mae:.3f}")
 
 
+@attr("cv2")
 def test_clahe_gpu_cpu_consistency():
     """Test consistency between GPU and CPU CLAHE implementations."""
     test_images = get_test_images()
@@ -477,6 +483,7 @@ def test_clahe_gpu_cpu_consistency():
         print(f"✓ GPU/CPU consistency {test_name}: MSE={mse:.3f}, MAE={mae:.3f}")
 
 
+@attr("cv2")
 def test_clahe_different_parameters_accuracy():
     """Test CLAHE accuracy with different parameter configurations."""
     test_image = get_test_images()["low_contrast_gradient"]
@@ -521,6 +528,7 @@ def test_clahe_different_parameters_accuracy():
         )
 
 
+@attr("cv2")
 def test_clahe_medical_image_accuracy():
     """Test CLAHE specifically on medical/MRI scan images from DALI_extra."""
     test_images = get_test_images()
@@ -564,9 +572,12 @@ def test_clahe_medical_image_accuracy():
     )
 
 
+@attr("cv2")
 def test_clahe_webp_cat_image():
     """Test CLAHE on color webp cat image with luma_only=True."""
     # Load the webp cat image
+    import cv2
+
     cat_path = os.path.join(test_data_root, "db", "single", "webp", "lossy", "cat-3591348_640.webp")
 
     if not os.path.exists(cat_path):
@@ -617,6 +628,7 @@ def test_clahe_webp_cat_image():
     )
 
 
+@attr("cv2")
 def test_lab_color_conversion_accuracy():
     """
     Test LAB color conversion accuracy by verifying RGB->LAB->RGB round-trip errors.
@@ -627,6 +639,8 @@ def test_lab_color_conversion_accuracy():
     2. DALI's LAB conversion has comparable accuracy to OpenCV
     """
     # Test colors covering different ranges (as 1x1x3 images for proper shape)
+    import cv2
+
     test_colors = np.array(
         [
             [[0, 0, 0]],  # Black

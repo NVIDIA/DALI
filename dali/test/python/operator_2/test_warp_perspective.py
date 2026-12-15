@@ -14,11 +14,10 @@
 
 import multiprocessing as mp
 
-import cv2
 import numpy as np
 import test_utils
 from nose2.tools import cartesian_params
-from nose_utils import raises, SkipTest
+from nose_utils import raises, SkipTest, attr
 from nvidia.dali import backend as _b, fn, types
 from nvidia.dali.pipeline import Pipeline, pipeline_def
 from nvidia.dali.types import DALIInterpType
@@ -29,6 +28,8 @@ SEED = 1316
 
 
 def ocv_border_mode(border_mode: str):
+    import cv2
+
     try:
         return {
             "constant": cv2.BORDER_CONSTANT,
@@ -42,6 +43,8 @@ def ocv_border_mode(border_mode: str):
 
 
 def ocv_interp_type(interp_type: DALIInterpType):
+    import cv2
+
     try:
         return {
             DALIInterpType.INTERP_NN: cv2.INTER_NEAREST,
@@ -70,6 +73,8 @@ def _skip_if_opencv_413_warp_nn_fp32(device, dtype, interp_type):
     #
     # Fix is opencv/opencv#28756, ships in OpenCV 4.14 (~mid-2026) — drop
     # this once 4.14 is the floor.
+    import cv2
+
     if not (dtype is np.float32 and interp_type == DALIInterpType.INTERP_NN):
         return
     dali_opencv = _b.GetOpenCVVersion() or ""
@@ -90,6 +95,8 @@ def ToCVMatrix(matrix):
 def cv2_warp_perspective(
     dst, img, matrix, layout, border_mode, interp_type, inverse_map, fill_value=None
 ):
+    import cv2
+
     border_mode = ocv_border_mode(border_mode)
     interp_type = ocv_interp_type(interp_type)
     flags = interp_type
@@ -172,6 +179,8 @@ def reference_pipe(
 
 
 def matrix_source(batch_size, seed, constant=False):
+    import cv2
+
     np_rng = np.random.default_rng(seed)
 
     def gen_matrix():
@@ -311,6 +320,7 @@ def compare_pipelines(pipe1, pipe2, bs, dtype):
     test_utils.compare_pipelines(pipe1, pipe2, batch_size=bs, N_iterations=10, eps=eps)
 
 
+@attr("cv2")
 @cartesian_params(
     ("cpu", "gpu"),
     (
@@ -362,6 +372,7 @@ def test_warp_perspective_const_matrix_vs_ocv(device, args):
     compare_pipelines(pipe1, pipe2, bs, dtype)
 
 
+@attr("cv2")
 @cartesian_params(
     ("cpu", "gpu"),
     (
@@ -413,6 +424,7 @@ def test_warp_perspective_arg_inp_matrix_vs_ocv(device, args):
     compare_pipelines(pipe1, pipe2, bs, dtype)
 
 
+@attr("cv2")
 @cartesian_params(
     ("cpu", "gpu"),
     (
@@ -482,6 +494,7 @@ def test_warp_perspective_const_size_vs_ocv(device, args):
     compare_pipelines(pipe1, pipe2, bs, dtype)
 
 
+@attr("cv2")
 @cartesian_params(
     ("cpu", "gpu"),
     (

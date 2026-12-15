@@ -15,11 +15,10 @@
 import os
 import numpy as np
 import random
-import cv2
 from nvidia.dali.pipeline import pipeline_def
 from nvidia.dali import fn, types
 from test_utils import get_dali_extra_path, get_arch, is_of_supported
-from nose_utils import raises, assert_raises, SkipTest
+from nose_utils import raises, assert_raises, SkipTest, attr
 
 test_data_root = get_dali_extra_path()
 images_dir = os.path.join(test_data_root, "db", "imgproc")
@@ -46,6 +45,8 @@ def get_mapping(shape):
 
 
 def load_frames(sample_info=types.SampleInfo(0, 0, 0, 0), hint_grid=None):
+    import cv2
+
     img = cv2.imread(os.path.join(images_dir, "alley.png"))
     img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     if sample_info.idx_in_epoch % 2:
@@ -217,6 +218,8 @@ interactive = False
 
 
 def check_optflow(output_grid=1, hint_grid=1, use_temporal_hints=False):
+    import cv2
+
     if not is_of_supported():
         raise SkipTest("Optical Flow is not supported on this platform")
     batch_size = 3
@@ -262,6 +265,7 @@ def check_optflow(output_grid=1, hint_grid=1, use_temporal_hints=False):
             assert np.sum(err > 2) / np.prod(err.shape) < 0.05  # 95% are within 2px
 
 
+@attr("cv2")
 def test_optflow():
     for output_grid in [1, 2, 4]:
         hint_grid = random.choice([None, 1, 2, 4, 8])
@@ -269,6 +273,7 @@ def test_optflow():
             yield check_optflow, output_grid, hint_grid, use_temporal_hints
 
 
+@attr("cv2")
 @raises(RuntimeError, "Output grid size: 3 is not supported, supported are:")
 def test_wrong_out_grid_size():
     if not is_of_supported():
@@ -277,6 +282,7 @@ def test_wrong_out_grid_size():
     pipe.run()
 
 
+@attr("cv2")
 @raises(RuntimeError, "Hint grid size: 3 is not supported, supported are:")
 def test_wrong_hint_grid_size():
     if not is_of_supported():

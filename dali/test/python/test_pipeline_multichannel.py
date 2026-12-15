@@ -19,8 +19,8 @@ import numpy as np
 import os
 from test_utils import compare_pipelines
 from test_utils import RandomDataIterator
-import cv2
 import glob
+from nose_utils import attr
 
 test_data_root = os.environ["DALI_EXTRA_PATH"]
 multichannel_tiff_root = os.path.join(
@@ -60,6 +60,8 @@ def crop_NHWC_func(image):
 
 
 def resize_func_help(image, size_x=300, size_y=900):
+    import cv2
+
     res = cv2.resize(image, (size_x, size_y))
     return res
 
@@ -180,6 +182,7 @@ def check_multichannel_synth_data_vs_numpy(tested_operator, device, batch_size, 
     compare_pipelines(mc_pipe, mc_pipe_python_op, batch_size=batch_size, N_iterations=3, eps=0.2)
 
 
+@attr("cv2")
 def test_multichannel_synth_data_vs_numpy():
     full_pipeline_case = None
     for tested_operator in ["resize", "crop", "transpose", "normalize", full_pipeline_case]:
@@ -262,6 +265,7 @@ def check_full_pipe_multichannel_vs_numpy(device, batch_size):
     )
 
 
+@attr("cv2")
 def test_full_pipe_multichannel_vs_numpy():
     for device in {"cpu", "gpu"}:
         for batch_size in {1, 3}:
