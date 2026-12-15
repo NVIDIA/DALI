@@ -23,7 +23,7 @@
 namespace dali {
 
 template <typename T>
-__device__ unsigned int read_lastpix(unsigned char *compressed_tile) {
+__device__ unsigned int read_lastpix(const unsigned char *compressed_tile) {
   unsigned int lastpix = 0;
   for (size_t i = 0; i < sizeof(T); ++i) {
     unsigned int bytevalue = compressed_tile[i];
@@ -32,13 +32,18 @@ __device__ unsigned int read_lastpix(unsigned char *compressed_tile) {
   return lastpix;
 }
 
+/**
+ * @brief Decodes one Rice-compressed tile without reading past `compressed_size` bytes.
+ *
+ * @return The number of pixels decoded: `tile_size` on success, fewer if the tile is truncated
+ *         or contains an invalid Rice code.
+ */
 template <typename T>
-__device__ bool rice_decompress_tile(unsigned char *compressed_tile, int64_t compressed_size,
-                                     T *uncompressed_data, int64_t tile_size, int blocksize,
-                                     double bscale, double bzero) {
+__device__ int64_t rice_decode_tile(const unsigned char *compressed_tile, int64_t compressed_size,
+                                    T *uncompressed_data, int64_t tile_size, int blocksize) {
   // Include both the initial pixel and the first Rice block header.
   if (compressed_size <= static_cast<int64_t>(sizeof(T)))
-    return false;
+    return 0;
   const unsigned char *tile_end = compressed_tile + compressed_size;
   const int fsbits[3] = {3, 4, 5};
   const int fsmax[3] = {6, 14, 25};
@@ -75,13 +80,13 @@ __device__ bool rice_decompress_tile(unsigned char *compressed_tile, int64_t com
     nbits -= fsbits[bytelog2];
     while (nbits < 0) {
       if (compressed_tile == tile_end)
-        return false;
+        return i;
       b = (b << 8) | (*compressed_tile++);
       nbits += 8;
     }
     fs = static_cast<int>(b >> nbits) - 1;
     if (fs > fsmax[bytelog2])
-      return false;
+      return i;
 
     b &= (1 << nbits) - 1;
     imax = i + (blocksize < tile_size - i ? blocksize : tile_size - i);
@@ -95,13 +100,13 @@ __device__ bool rice_decompress_tile(unsigned char *compressed_tile, int64_t com
         diff = nbits ? b << k : 0;
         for (k -= 8; k >= 0; k -= 8) {
           if (compressed_tile == tile_end)
-            return false;
+            return i;
           b = *compressed_tile++;
           diff |= b << k;
         }
         if (nbits > 0) {
           if (compressed_tile == tile_end)
-            return false;
+            return i;
           b = *compressed_tile++;
           diff |= b >> (-k);
           b &= (1 << nbits) - 1;
@@ -122,18 +127,18 @@ __device__ bool rice_decompress_tile(unsigned char *compressed_tile, int64_t com
         while (b == 0) {
           nbits += 8;
           if (compressed_tile == tile_end)
-            return false;
+            return i;
           b = *compressed_tile++;
         }
         nzero = nbits - nonzero_count[b];
         if (nzero > (UINT_MAX >> fs))
-          return false;
+          return i;
         nbits -= nzero + 1;
         b ^= 1 << nbits;
         nbits -= fs;
         while (nbits < 0) {
           if (compressed_tile == tile_end)
-            return false;
+            return i;
           b = (b << 8) | (*compressed_tile++);
           nbits += 8;
         }
@@ -151,28 +156,35 @@ __device__ bool rice_decompress_tile(unsigned char *compressed_tile, int64_t com
     }
   }
 
-  if (bscale != 1. || bzero != 0.) {
-    for (int64_t j = 0; j < tile_size; ++j) {
-      uncompressed_data[j] = static_cast<std::make_signed_t<T>>(
-          static_cast<std::make_signed_t<T>>(uncompressed_data[j]) * bscale + bzero);
-    }
-  }
-  return true;
+  return tile_size;
 }
 
+/**
+ * @brief Decodes Rice-compressed tiles, one tile per thread.
+ *
+ * Like the nvCOMP-based inflate operator, decoding errors are not reported to the host. A tile that
+ * is truncated or contains an invalid Rice code is decoded up to the error, and the rest of it is
+ * filled with zeros, so the output never contains uninitialized memory.
+ */
 template <typename T>
-__global__ void rice_decompress(unsigned char *compressed_data, T *uncompressed_data,
+__global__ void rice_decompress(const unsigned char *compressed_data, T *uncompressed_data,
                                 const int64_t *tile_offset, const int64_t *tile_size, int blocksize,
-                                int64_t tiles, int64_t maxtilelen, double bscale, double bzero,
-                                int *error) {
+                                int64_t tiles, int64_t maxtilelen, double bscale, double bzero) {
   int index = blockIdx.x * blockDim.x + threadIdx.x;
   int stride = blockDim.x * gridDim.x;
   for (int64_t tile = index; tile < tiles; tile += stride) {
-    if (!rice_decompress_tile(compressed_data + tile_offset[tile],
-                               tile_offset[tile + 1] - tile_offset[tile],
-                               uncompressed_data + tile * maxtilelen, tile_size[tile], blocksize,
-                               bscale, bzero)) {
-      atomicExch(error, 1);
+    T *tile_data = uncompressed_data + tile * maxtilelen;
+    int64_t decoded = rice_decode_tile(compressed_data + tile_offset[tile],
+                                       tile_offset[tile + 1] - tile_offset[tile], tile_data,
+                                       tile_size[tile], blocksize);
+    if (bscale != 1. || bzero != 0.) {
+      for (int64_t j = 0; j < decoded; ++j) {
+        tile_data[j] = static_cast<std::make_signed_t<T>>(
+            static_cast<std::make_signed_t<T>>(tile_data[j]) * bscale + bzero);
+      }
+    }
+    for (int64_t j = decoded; j < tile_size[tile]; ++j) {
+      tile_data[j] = 0;
     }
   }
 }
@@ -183,10 +195,6 @@ void FitsReaderGPU::RunImpl(Workspace &ws) {
   TensorList<CPUBackend> sample_list_cpu;
 
   kernels::DynamicScratchpad s(ws.stream());
-  int *errors_gpu = s.AllocateGPU<int>(num_outputs * batch_size);
-  int *errors_cpu = s.AllocatePinned<int>(num_outputs * batch_size);
-  bool any_compressed = false;
-  CUDA_CALL(cudaMemsetAsync(errors_gpu, 0, num_outputs * batch_size * sizeof(int), ws.stream()));
 
   for (int output_idx = 0; output_idx < num_outputs; output_idx++) {
     auto &output = ws.Output<GPUBackend>(output_idx);
@@ -205,7 +213,6 @@ void FitsReaderGPU::RunImpl(Workspace &ws) {
     }
 
     if (compressed) {
-      any_compressed = true;
       /* Temporary buffer must be used for doing H2D copy.
       Otherwise, if we copy  straight from a buffer that is pinned and
       uses host order the data might  be cobbled during H2D copy.
@@ -233,38 +240,26 @@ void FitsReaderGPU::RunImpl(Workspace &ws) {
               static_cast<uint8_t *>(sample_list_gpu.raw_mutable_tensor(sample_id)),
               static_cast<uint8_t *>(output.raw_mutable_tensor(sample_id)), tile_offset_cuda,
               tile_size_cuda, sample.header[output_idx].blocksize, header.rows, header.maxtilelen,
-              header.bscale, header.bzero, errors_gpu + output_idx * batch_size + sample_id);
+              header.bscale, header.bzero);
           CUDA_CALL(cudaGetLastError());
         } else if (sample.header[output_idx].bytepix == 2) {
           rice_decompress<uint16_t><<<numBlocks, blockSize, 0, ws.stream()>>>(
               static_cast<uint8_t *>(sample_list_gpu.raw_mutable_tensor(sample_id)),
               static_cast<uint16_t *>(output.raw_mutable_tensor(sample_id)), tile_offset_cuda,
               tile_size_cuda, sample.header[output_idx].blocksize, header.rows, header.maxtilelen,
-              header.bscale, header.bzero, errors_gpu + output_idx * batch_size + sample_id);
+              header.bscale, header.bzero);
           CUDA_CALL(cudaGetLastError());
         } else {
           rice_decompress<uint32_t><<<numBlocks, blockSize, 0, ws.stream()>>>(
               static_cast<uint8_t *>(sample_list_gpu.raw_mutable_tensor(sample_id)),
               static_cast<uint32_t *>(output.raw_mutable_tensor(sample_id)), tile_offset_cuda,
               tile_size_cuda, sample.header[output_idx].blocksize, header.rows, header.maxtilelen,
-              header.bscale, header.bzero, errors_gpu + output_idx * batch_size + sample_id);
+              header.bscale, header.bzero);
           CUDA_CALL(cudaGetLastError());
         }
       }
     } else {
       output.Copy(sample_list_cpu, ws.stream());
-    }
-  }
-  if (any_compressed) {
-    CUDA_CALL(cudaMemcpyAsync(errors_cpu, errors_gpu, num_outputs * batch_size * sizeof(int),
-                              cudaMemcpyDeviceToHost, ws.stream()));
-    CUDA_CALL(cudaStreamSynchronize(ws.stream()));
-    for (int output_idx = 0; output_idx < num_outputs; ++output_idx) {
-      for (int sample_id = 0; sample_id < batch_size; ++sample_id) {
-        DALI_ENFORCE(!errors_cpu[output_idx * batch_size + sample_id],
-                     make_string("Invalid or truncated FITS Rice tile. File: ",
-                                 GetSample(sample_id).filename, ", output: ", output_idx));
-      }
     }
   }
 }

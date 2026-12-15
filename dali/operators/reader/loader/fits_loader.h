@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -83,6 +83,7 @@ class FitsLoader : public FileLoader<Backend, Target> {
 
     // resize ouput vector according to the number of HDUs
     ResizeTarget(target, hdu_indices_.size());
+    target.filename = path;
 
     for (size_t output_idx = 0; output_idx < hdu_indices_.size(); output_idx++) {
       // move to appropiate hdu
@@ -107,9 +108,6 @@ class FitsLoader : public FileLoader<Backend, Target> {
 
       // set metadata
       target.data[output_idx].SetMeta(meta);
-
-      // set file path
-      target.filename = std::move(path);
     }
   }
 

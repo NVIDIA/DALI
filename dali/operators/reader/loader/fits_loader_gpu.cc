@@ -17,8 +17,10 @@
 #include <fitsio.h>
 #include <cstdlib>
 #include <memory>
+#include <stdexcept>
 
 #include "dali/core/common.h"
+#include "dali/core/format.h"
 #include "dali/operators/reader/loader/fits_loader_gpu.h"
 #include "dali/operators/reader/loader/utils.h"
 #include "dali/pipeline/data/types.h"
@@ -35,13 +37,20 @@ void FitsLoaderGPU::ReadDataFromHDU(const fits::FitsHandle& current_file,
 
   if (header.compressed) {
     fitsfile *fptr = current_file;
-    DALI_ENFORCE(fptr->Fptr->compress_type == RICE_1,
-                 "GPU FITS reader supports only RICE_1 compression.");
-    DALI_ENFORCE((header.bytepix == 1 || header.bytepix == 2 || header.bytepix == 4) &&
-                     header.bytepix == static_cast<int64_t>(header.type_info->size()) &&
-                     header.zbitpix == 8 * header.bytepix,
-                 "Invalid FITS Rice BYTEPIX: must match the integer image element size.");
-    DALI_ENFORCE(header.blocksize > 0, "FITS Rice BLOCKSIZE must be positive.");
+    if (fptr->Fptr->compress_type != RICE_1)
+      throw std::invalid_argument(make_string(
+          "GPU FITS reader supports only RICE_1 compression, got compression type ",
+          fptr->Fptr->compress_type, " in ", target.filename, "."));
+    int64_t elem_size = header.type_info->size();
+    if ((header.bytepix != 1 && header.bytepix != 2 && header.bytepix != 4) ||
+        header.bytepix != elem_size || header.zbitpix != 8 * header.bytepix)
+      throw std::invalid_argument(make_string(
+          "Invalid FITS Rice BYTEPIX in ", target.filename, ": got BYTEPIX = ",
+          header.bytepix, ", expected it to match the output element size (", elem_size,
+          " bytes) and ZBITPIX / 8 (ZBITPIX = ", header.zbitpix, ")."));
+    if (header.blocksize <= 0)
+      throw std::invalid_argument(make_string("FITS Rice BLOCKSIZE in ", target.filename,
+                                              " must be positive, got ", header.blocksize, "."));
     vector<uint8_t> raw_data;
     dali::TensorShape<-1> shape;
 
@@ -49,12 +58,19 @@ void FitsLoaderGPU::ReadDataFromHDU(const fits::FitsHandle& current_file,
                                target.tile_size[output_idx], header.rows, &status);
 
     // The kernel places tile t at t * maxtilelen in the output tensor.
-    DALI_ENFORCE(header.maxtilelen > 0, "Invalid FITS Rice tile length.");
+    if (header.maxtilelen <= 0)
+      throw std::invalid_argument(make_string("Invalid FITS Rice tile length in ",
+                                              target.filename, ": got ", header.maxtilelen,
+                                              ", expected a positive value."));
     for (int64_t tile = 0; tile < header.rows; ++tile) {
       auto tile_size = target.tile_size[output_idx][tile];
-      DALI_ENFORCE(tile_size > 0 && tile_size <= header.maxtilelen && tile_size <= nelem &&
-                       tile <= (nelem - tile_size) / header.maxtilelen,
-                   "FITS Rice tile exceeds the output image bounds.");
+      if (tile_size <= 0 || tile_size > header.maxtilelen || tile_size > nelem ||
+          tile > (nelem - tile_size) / header.maxtilelen)
+        throw std::invalid_argument(make_string(
+            "FITS Rice tile exceeds the output image bounds in ", target.filename,
+            ": tile ", tile, " has ", tile_size, " pixels at offset ", tile * header.maxtilelen,
+            ", while the image has ", nelem, " pixels and the maximum tile length is ",
+            header.maxtilelen, "."));
     }
 
     shape.shape.push_back(raw_data.size());

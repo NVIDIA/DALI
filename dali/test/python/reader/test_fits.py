@@ -22,7 +22,7 @@ from astropy.io import fits
 import numpy as np
 import tempfile
 import random
-from nose2.tools import params
+from nose2.tools import cartesian_params, params
 from nose_utils import assert_raises
 from test_utils import to_array, get_dali_extra_path
 from numpy.testing import assert_array_equal
@@ -265,27 +265,46 @@ def _write_rice_image(filename, dtype, mode):
         data = np.full(shape, 42, dtype=dtype)
     elif mode == "ramp":
         data = np.arange(np.prod(shape)).astype(dtype).reshape(shape)
+    elif mode == "extremes":
+        # Alternate the type limits to produce the largest differences between pixels.
+        limits = np.iinfo(dtype)
+        data = np.where(np.arange(np.prod(shape)) % 2, limits.max, limits.min)
+        data = data.astype(dtype).reshape(shape)
     else:
         rng = np.random.default_rng(42)
         limits = np.iinfo(dtype)
-        data = rng.integers(limits.min, limits.max, size=shape, dtype=dtype)
+        data = rng.integers(limits.min, limits.max, size=shape, dtype=dtype, endpoint=True)
     fits.HDUList(
         [fits.PrimaryHDU(), fits.CompImageHDU(data, compression_type="RICE_1", tile_shape=(1, 320))]
     ).writeto(filename, overwrite=True)
     return data
 
 
-def _read_rice_image(filename):
+def _read_rice_image(filename, device="gpu"):
     pipe = FitsReaderPipeline(
         path="",
         files=[filename],
-        device="gpu",
+        device=device,
         batch_size=1,
         num_threads=1,
         device_id=0,
         prefetch_queue_depth=1,
     )
     return to_array(pipe.run()[0][0])
+
+
+@cartesian_params(
+    ["cpu", "gpu"],
+    [np.uint8, np.int16, np.int32],
+    ["constant", "ramp", "random", "extremes"],
+)
+def test_rice_valid_image(device, dtype, mode):
+    with tempfile.TemporaryDirectory() as root:
+        filename = os.path.join(root, "image.fits")
+        expected = _write_rice_image(filename, dtype, mode)
+        output = _read_rice_image(filename, device)
+        assert output.dtype == expected.dtype
+        assert_array_equal(output, expected)
 
 
 @params((np.uint8, 2), (np.uint8, 4), (np.int16, 1), (np.int16, 4), (np.int32, 1), (np.int32, 2))
@@ -297,11 +316,25 @@ def test_rice_mismatched_bytepix(dtype, bytepix):
         with fits.open(filename, mode="update", disable_image_compression=True) as hdus:
             assert hdus[1].header["ZNAME2"] == "BYTEPIX"
             hdus[1].header["ZVAL2"] = bytepix
-        with assert_raises(RuntimeError, glob="*Invalid FITS Rice BYTEPIX*"):
+        with assert_raises(ValueError, glob=f"*got BYTEPIX = {bytepix}, expected*"):
             _read_rice_image(filename)
 
 
-@params(*itertools.product([np.uint8, np.int16, np.int32], ["constant", "ramp", "random"]))
+def _check_truncated_tile(output, expected, tile_idx):
+    # Each tile is one row. Other tiles must be intact. The truncated tile must be decoded only
+    # up to the end of its compressed data (never from the next tile or past the buffer), and
+    # the rest of it must be filled with zeros.
+    other = np.arange(expected.shape[0]) != tile_idx
+    assert_array_equal(output[other], expected[other])
+    row, expected_row = output[tile_idx], expected[tile_idx]
+    mismatch = np.flatnonzero(row != expected_row)
+    if mismatch.size:
+        assert np.all(
+            row[mismatch[0] :] == 0
+        ), f"Tile {tile_idx} is not zero-filled after the error."
+
+
+@cartesian_params([np.uint8, np.int16, np.int32], ["constant", "ramp", "random"])
 def test_rice_truncated_tile(dtype, mode):
     with tempfile.TemporaryDirectory() as root:
         filename = os.path.join(root, "image.fits")
@@ -327,5 +360,5 @@ def test_rice_truncated_tile(dtype, mode):
                     f.write(original)
                     f.seek(data_offset + tile_idx * row_size)
                     f.write(length.to_bytes(4, "big"))
-                with assert_raises(RuntimeError, glob="*Invalid or truncated FITS Rice tile*"):
-                    _read_rice_image(filename)
+                output = _read_rice_image(filename)
+                _check_truncated_tile(output, expected, tile_idx)
