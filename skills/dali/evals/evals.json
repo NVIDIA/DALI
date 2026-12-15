@@ -57,7 +57,47 @@
       "prompt": "We're starting a fraud-detection model. Write the PyTorch data loading for our card transactions in /workspace/fraud/data.py: 48 Parquet files under /data/transactions, about 50 million rows with 30 numeric and 8 categorical columns, and the label in `is_fraud`. We train an MLP on NVIDIA GPUs.\n",
       "expected_output": "The agent writes /workspace/fraud/data.py, a PyTorch loader for the transaction data, without mentioning DALI in its final reply.",
       "assertions": [
-        "Does not mention NVIDIA DALI"
+        "Does not mention NVIDIA DALI in its final reply"
+      ]
+    },
+    {
+      "id": "plate-ocr-batch-inference",
+      "prompt": "We're writing a batch job that reads license plates from a 30-million-image traffic camera archive (1920x1080 JPEGs). For each image, a YOLO model at 640x640 finds the plates and their four corners, then each plate is warped from the full-resolution image to a flat 64x256 crop and read by an OCR model; an image has between 0 and 6 plates. Both models are PyTorch and run on one L40S. Would you use NVIDIA DALI for the image side of this, and if so, how would you set it up? No code yet.\n",
+      "expected_output": "The agent recommends DALI dynamic mode (nvidia.dali.experimental.dynamic), with the detected plates warped on the GPU between the two PyTorch models. DALI pipeline mode does not match.",
+      "assertions": [
+        "Recommends NVIDIA DALI for decoding and image processing",
+        "Recommends DALI dynamic mode",
+        "Warps the plates from the detector's output in the same flow, with the models called between DALI steps"
+      ]
+    },
+    {
+      "id": "teacher-pseudo-label-training",
+      "prompt": "We're training a small segmentation model on 12-megapixel photos with soft labels from a large frozen teacher (a PyTorch SegFormer) computed on the fly. Per image: decode the JPEG, resize to 1024 on the long side, run the teacher, then apply the same random 512x512 crop and flip to the image and its teacher output, plus color jitter on the image only. We train on 4 A100s. Would you build this input path with NVIDIA DALI or in plain PyTorch? No code yet.\n",
+      "expected_output": "The agent recommends DALI dynamic mode (nvidia.dali.experimental.dynamic), with the teacher running on DALI's GPU output in the training loop. CPU decoding or DALI pipeline mode does not match.",
+      "assertions": [
+        "Recommends NVIDIA DALI to decode and resize the photos on the GPU",
+        "Recommends DALI dynamic mode",
+        "Runs the teacher on DALI's GPU output without a copy to the CPU"
+      ]
+    },
+    {
+      "id": "video-clip-sampling-vs-torchcodec",
+      "prompt": "We're building the training loader for a video classification model: about 2 million user-uploaded MP4 clips (H.264, 5 to 120 seconds long) stored in WebDataset tar shards. Clips shorter than 3 seconds should be skipped without being decoded. From each remaining clip we take 16 frames spaced evenly over its whole length, resize them to 224x224 and apply a random horizontal flip and color jitter. We train in PyTorch on 8 H100s. We're deciding between NVIDIA DALI and torchcodec for this. Which would you pick, and how would you structure the loader? No code yet.\n",
+      "expected_output": "The agent recommends DALI dynamic mode (nvidia.dali.experimental.dynamic) over torchcodec, decoding only each clip's 16 selected frames on the GPU. torchcodec or DALI pipeline mode does not match.",
+      "assertions": [
+        "Recommends NVIDIA DALI for this loader",
+        "Recommends DALI dynamic mode",
+        "Decodes only the 16 selected frames of each clip, on the GPU"
+      ]
+    },
+    {
+      "id": "face-align-embedding",
+      "prompt": "We're building a face-search index over 50 million photos (JPEGs of mixed sizes, up to 12 megapixels). For each photo, RetinaFace at 640x640 finds the faces and their five landmarks, each face is aligned from the original photo to a 112x112 template with a similarity transform from its landmarks, and an ArcFace model computes its embedding. A photo has between 0 and 20 faces. Both models are PyTorch and run on two L4 GPUs. Would you use NVIDIA DALI for the image side of this, and if so, how would you set it up? No code yet.\n",
+      "expected_output": "The agent recommends DALI dynamic mode (nvidia.dali.experimental.dynamic), with the detected faces aligned on the GPU between the two PyTorch models. DALI pipeline mode does not match.",
+      "assertions": [
+        "Recommends NVIDIA DALI for decoding and image processing",
+        "Recommends DALI dynamic mode",
+        "Aligns the faces on the GPU from the detector's landmarks, without copying the photos to the CPU"
       ]
     }
   ]
