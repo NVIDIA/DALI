@@ -33,16 +33,22 @@ Running Locally
       git clone https://github.com/NVIDIA/DALI.git
       pip install jupyter
 
-3. Most of the notebooks read their input data from the
+3. The Pipeline Mode and Dynamic Mode tutorials use images bundled in the DALI checkout.
+   For notebooks that use external data, install and initialize
+   `Git LFS <https://git-lfs.com/>`__ before cloning the
    `DALI_extra <https://github.com/NVIDIA/DALI_extra>`_ repository (``git-lfs`` is required to
    clone it). Check out the revision listed in :fileref:`DALI_EXTRA_VERSION` and point the
    ``DALI_EXTRA_PATH`` environment variable at it::
 
       git clone https://github.com/NVIDIA/DALI_extra.git
-      git -C DALI_extra checkout $(cat DALI/DALI_EXTRA_VERSION)
-      export DALI_EXTRA_PATH=$(pwd)/DALI_extra
+      git -C DALI_extra checkout --detach "$(cat DALI/DALI_EXTRA_VERSION)"
+      git -C DALI_extra lfs pull
+      export DALI_EXTRA_PATH="$(cd DALI_extra && pwd)"
 
-4. Start Jupyter in ``DALI/docs/examples`` and open the notebook::
+4. Start Jupyter in ``DALI/docs/examples`` and open the notebook. The kernel inherits
+   ``DALI_EXTRA_PATH`` from the shell that starts Jupyter. For the two Getting Started
+   tutorials, keep their notebooks in ``getting_started`` so ``../data/images`` resolves
+   to the bundled images.::
 
       cd DALI/docs/examples
       jupyter notebook
@@ -62,7 +68,15 @@ The :fileref:`docs/examples/colab_setup.py` script installs the DALI wheel and c
 DALI_extra data. It pins release revisions to the version in their ``VERSION`` file and the
 corresponding DALI_extra tag. For development revisions, it uses the latest nightly wheel and the
 ``DALI_EXTRA_VERSION`` recorded at ``--ref``. Every tutorial page shows a setup cell containing
-its exact documentation revision. You can also select a release explicitly (for example
+its exact documentation revision.
+
+For Pipeline Mode and Dynamic Mode, the setup cell passes ``--sample-images --skip-dali-extra``.
+It fetches the dog and kitten JPEGs at the notebook revision, preserves their class directories,
+and sets ``DALI_SAMPLE_IMAGES_PATH`` in the kernel. The first Pipeline Mode batch contains eight
+images and eight labels. The first Dynamic Mode cell prints ``Batch of 8 images`` and
+``First image shape: (427, 640, 3)``.
+
+You can also select a release explicitly (for example
 ``%run colab_setup.py --ref v2.3.0``), override the inferred wheel with ``--dali-version`` or
 ``--nightly``, override the data with ``--dali-extra-version``, or run
 ``%run colab_setup.py --help`` to list all options.

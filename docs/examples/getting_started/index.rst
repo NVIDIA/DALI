@@ -65,3 +65,6 @@ Tutorials
    Pipeline Mode <pipeline_mode>
    Dynamic Mode <dynamic_mode>
    TorchVision API <torchvision_api>
+
+To preprocess the bundled sample images for PyTorch, run the :ref:`README PyTorch pipeline
+<readme-pytorch-example>`. It returns a batch of normalized RGB tensors and their class labels.

@@ -1,19 +1,18 @@
 Installation
 ============
 
-.. raw:: html
-   :file: install_selector.html
-
 Prerequisites
 -------------
 
-1. Linux x86_64 or aarch64 SBSA.
-2. `NVIDIA driver <https://www.nvidia.com/drivers>`_ supporting
+1. A supported Linux x86_64 or aarch64 SBSA (Server Base System Architecture) host.
+   Run ``uname -sm`` to check the architecture and ``cat /etc/os-release`` to identify the
+   distribution and release. Compare that information against the :doc:`support matrix <support_matrix>`.
+2. For GPU execution, an `NVIDIA driver <https://www.nvidia.com/drivers>`_ supporting
    `CUDA 12.0 <https://developer.nvidia.com/cuda-12-0-0-download-archive>`__ (525.60 or later) or
    `CUDA 13.0 <https://developer.nvidia.com/cuda-13-0-0-download-archive>`__ (580 or later).
-3. For pip packages, the `CUDA Toolkit <https://developer.nvidia.com/cuda-downloads>`_, which DALI
-   links dynamically.
-4. For Docker, the `NVIDIA Container Toolkit <https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html>`_,
+3. For GPU execution with pip packages, the
+   `CUDA Toolkit <https://developer.nvidia.com/cuda-downloads>`_, which DALI links dynamically.
+4. For GPU execution in Docker, the `NVIDIA Container Toolkit <https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html>`_,
    needed by ``docker run --gpus``.
 5. [Optional] One or more of the following deep learning frameworks:
 
@@ -21,6 +20,30 @@ Prerequisites
    * `TensorFlow <https://www.tensorflow.org>`__
    * `JAX <https://jax.dev>`__
    * `PaddlePaddle <https://www.paddlepaddle.org.cn/en>`__
+
+The :doc:`Pipeline Mode tutorial <examples/getting_started/pipeline_mode>` starts with a CPU
+pipeline that runs on a supported Linux host without an NVIDIA GPU or driver.
+
+Choose an installation method
+-----------------------------
+
+Before using pip, run ``python3 --version`` and check **Requires: Python** for your selected
+release of `nvidia-dali-cuda130 <https://pypi.org/project/nvidia-dali-cuda130/>`__ or
+`nvidia-dali-cuda120 <https://pypi.org/project/nvidia-dali-cuda120/>`__. Create and activate
+a virtual environment to avoid the ``externally-managed-environment`` error on systems
+that manage Python through the OS package manager. If needed, use an installed compatible
+interpreter explicitly, for example ``python3.12 -m venv .venv``.
+
+.. code-block:: bash
+
+   python3 -m venv .venv
+   source .venv/bin/activate
+
+On Debian or Ubuntu, if ``venv`` is missing, install the ``venv`` package for your Python
+version (``sudo apt install python3-venv`` for the system Python), then rerun the commands.
+
+.. raw:: html
+   :file: install_selector.html
 
 .. _pip wheels:
 .. _install-pip:
@@ -30,8 +53,10 @@ pip
 
 DALI wheels are built per CUDA major version: ``nvidia-dali-cuda120`` for CUDA 12 and
 ``nvidia-dali-cuda130`` for CUDA 13. They are published on PyPI and on https://pypi.nvidia.com,
-for Linux x86_64 and aarch64 SBSA. Please check the :doc:`support matrix <support_matrix>` to see
-if your platform is supported.
+for Linux x86_64 and aarch64 SBSA.
+
+After installing a wheel, run ``python -c 'import nvidia.dali; print(nvidia.dali.__version__)'``.
+The command prints the installed DALI version.
 
 .. note::
 
@@ -45,9 +70,12 @@ if your platform is supported.
 TensorFlow Plugin
 ^^^^^^^^^^^^^^^^^
 
-DALI doesn't contain prebuilt versions of the DALI TensorFlow plugin. It needs to be installed as a separate package,
-``nvidia-dali-tf-plugin-cudaXXX``, which will be built against the currently installed version of TensorFlow.
-The package ``tensorflow`` must be installed before attempting to install ``nvidia-dali-tf-plugin-cudaXXX``.
+Install ``tensorflow`` before installing the separate ``nvidia-dali-tf-plugin-cudaXXX``
+package. If the package contains a compatible prebuilt plugin that exactly matches the
+installed TensorFlow version, the installer tries that binary first. Otherwise, or if the
+binary cannot be loaded, the installer attempts to compile against the installed TensorFlow.
+If compilation fails, it can also try an embedded plugin from a compatible earlier TensorFlow
+version. See :ref:`tf-plugin-build-prerequisites` for local compilation.
 Installing the plugin also installs ``nvidia-dali-cudaXXX`` and its dependencies, if they are not already installed.
 
 .. note::
@@ -61,6 +89,16 @@ Installing the plugin also installs ``nvidia-dali-cudaXXX`` and its dependencies
   The packages ``nvidia-dali-tf-plugin-cudaXXX`` and ``nvidia-dali-cudaXXX`` must have exactly the same version.
   Therefore, installing the latest ``nvidia-dali-tf-plugin-cudaXXX`` will replace any older ``nvidia-dali-cudaXXX`` version already installed.
   To work with older versions of DALI, provide the version explicitly to the ``pip install`` command.
+
+.. _tf-plugin-build-prerequisites:
+
+Local compilation prerequisites
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Install a C++ toolchain compatible with the installed TensorFlow build. Set ``CXX`` to
+the compiler executable if the default compiler is incompatible. If your TensorFlow build
+uses libc++, install a compatible Clang toolchain and the libc++ and libc++abi development
+headers and libraries, then point ``CXX`` at ``clang++``.
 
 .. _install-prerelease:
 
@@ -91,6 +129,11 @@ Docker
 DALI is preinstalled in the `PyTorch <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/pytorch>`__
 and `JAX <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/jax>`__ containers on
 `NVIDIA GPU Cloud <https://ngc.nvidia.com>`__.
+
+If the installation selector cannot look up a tag automatically, choose one from the
+`PyTorch tags <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/pytorch/tags>`__ or
+`JAX tags <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/jax/tags>`__ in the NGC catalog.
+Enter the tag in the selector to generate the ``docker run`` command.
 
 The `TensorFlow <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/tensorflow>`__ and
 `PaddlePaddle <https://catalog.ngc.nvidia.com/orgs/nvidia/containers/paddlepaddle>`__ containers
