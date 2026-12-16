@@ -193,6 +193,79 @@ TEST(CAPI2_PipelineTest, Deserialize) {
   CHECK_DALI(daliPipelineDestroy(h));
 }
 
+TEST(CAPI2_PipelineTest, GetParams) {
+  daliPipelineParams_t params{};
+  DALI_SET_PARAM(params, max_batch_size, 7);
+  DALI_SET_PARAM(params, num_threads, 3);
+  DALI_SET_PARAM(params, seed, 1234);
+  daliPipeline_h h = nullptr;
+  CHECK_DALI(daliPipelineCreate(&h, &params));
+  ASSERT_NE(h, nullptr);
+
+  daliPipelineParams_t out{};
+  CHECK_DALI(daliPipelineGetParams(h, &out));
+  EXPECT_TRUE(out.max_batch_size_present);
+  EXPECT_EQ(out.max_batch_size, 7);
+  EXPECT_TRUE(out.num_threads_present);
+  EXPECT_EQ(out.num_threads, 3);
+  EXPECT_TRUE(out.seed_present);
+  EXPECT_EQ(out.seed, 1234);
+  // No device was set - this is a CPU-only pipeline.
+  EXPECT_FALSE(out.device_id_present);
+  EXPECT_EQ(out.device_id, 0);
+  // Defaults filled in by the pipeline
+  EXPECT_TRUE(out.exec_type_present);
+  EXPECT_EQ(out.exec_type, DALI_EXEC_DYNAMIC);
+  EXPECT_TRUE(out.prefetch_queue_depths_present);
+  EXPECT_EQ(out.prefetch_queue_depths.cpu, 2);
+  EXPECT_EQ(out.prefetch_queue_depths.gpu, 2);
+
+  EXPECT_EQ(daliPipelineGetParams(h, nullptr), DALI_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(daliPipelineGetParams(nullptr, &out), DALI_ERROR_INVALID_HANDLE);
+  CHECK_DALI(daliPipelineDestroy(h));
+}
+
+TEST(CAPI2_PipelineTest, GetParamsDeserialized) {
+  std::string proto = GetCPUOnlyPipelineProto(4, 4, 0);
+
+  // The overrides replace the serialized values; the others are kept.
+  daliPipelineParams_t overrides{};
+  DALI_SET_PARAM(overrides, num_threads, 2);
+  daliPipeline_h h = nullptr;
+  CHECK_DALI(daliPipelineDeserialize(&h, proto.c_str(), proto.length(), &overrides));
+  ASSERT_NE(h, nullptr);
+
+  daliPipelineParams_t out{};
+  CHECK_DALI(daliPipelineGetParams(h, &out));
+  EXPECT_TRUE(out.max_batch_size_present);
+  EXPECT_EQ(out.max_batch_size, 4);
+  EXPECT_TRUE(out.num_threads_present);
+  EXPECT_EQ(out.num_threads, 2);
+  EXPECT_TRUE(out.device_id_present);
+  EXPECT_EQ(out.device_id, 0);
+  CHECK_DALI(daliPipelineDestroy(h));
+}
+
+TEST(CAPI2_PipelineTest, IsDeserializable) {
+  std::string proto = GetCPUOnlyPipelineProto(4, 4, 0);
+  daliBool result = 0;
+  CHECK_DALI(daliPipelineIsDeserializable(&result, proto.data(), proto.size()));
+  EXPECT_TRUE(result);
+
+  std::string not_a_pipeline = "This is not a pipeline.";
+  result = 1;
+  CHECK_DALI(daliPipelineIsDeserializable(&result, not_a_pipeline.data(), not_a_pipeline.size()));
+  EXPECT_FALSE(result);
+
+  result = 1;
+  CHECK_DALI(daliPipelineIsDeserializable(&result, proto.data(), 0));
+  EXPECT_FALSE(result);
+
+  EXPECT_EQ(daliPipelineIsDeserializable(nullptr, proto.data(), proto.size()),
+            DALI_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(daliPipelineIsDeserializable(&result, nullptr, 0), DALI_ERROR_INVALID_ARGUMENT);
+}
+
 template <typename T = int>
 void CheckScalarSequence(daliTensorList_h tl, int expected_batch_size, int start, int stride) {
   int num_samples = 0, ndim = -1;
