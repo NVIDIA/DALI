@@ -220,6 +220,53 @@ static inline daliResult_t daliReleaseUnusedMemory() {
   return daliReleaseUnusedMemory2();
 }
 
+/****************************************************************************/
+/*** Plugins ****************************************************************/
+/****************************************************************************/
+
+/** Loads a DALI plugin library, registering the operators it contains.
+ *
+ * Loading the same file again has no effect.
+ *
+ * @warning Loading a different file that registers an operator that is already registered, e.g.
+ *          a copy of a plugin that is already loaded, terminates the process.
+ *
+ * @warning The operators are registered in global registries that are not synchronized: this
+ *          function must not be called while another thread is calling any DALI function.
+ *
+ * @param lib_path  The path to the library. A name without a slash is looked up the way `dlopen`
+ *                  does it, e.g. in LD_LIBRARY_PATH.
+ *
+ * @retval DALI_SUCCESS
+ * @retval DALI_ERROR_INVALID_ARGUMENT    `lib_path` is NULL
+ * @retval DALI_ERROR_INVALID_OPERATION   the library could not be loaded
+ */
+DALI_API daliResult_t daliPluginLoadLibrary(const char *lib_path);
+
+/** Loads all DALI plugin libraries in a directory and its subdirectories.
+ *
+ * A file is loaded as a plugin if its name starts with `libdali_` and ends with `.so`.
+ * A path that is not a directory is ignored.
+ *
+ * @warning The warnings of `daliPluginLoadLibrary` apply to each library loaded.
+ *
+ * @retval DALI_SUCCESS
+ * @retval DALI_ERROR_INVALID_ARGUMENT    `plugin_dir` is NULL
+ * @retval DALI_ERROR_INVALID_OPERATION   one of the libraries could not be loaded
+ */
+DALI_API daliResult_t daliPluginLoadDirectory(const char *plugin_dir);
+
+/** Loads the default DALI plugins.
+ *
+ * If the DALI_PRELOAD_PLUGINS environment variable is set, it is a colon-separated list of plugin
+ * libraries and directories to load. Otherwise, the plugins are loaded from the `plugin`
+ * directory next to libdali.so. In both cases, libraries that cannot be opened are skipped.
+ * Only the first call in a process has an effect.
+ *
+ * @warning The warnings of `daliPluginLoadLibrary` apply to each library loaded.
+ */
+DALI_API daliResult_t daliPluginLoadDefaults();
+
 
 /****************************************************************************/
 /*** Pipeline API ***********************************************************/
@@ -438,6 +485,25 @@ DALI_API daliResult_t daliPipelineCreate(
 /** Destroys a DALI pipeline. */
 DALI_API daliResult_t daliPipelineDestroy(daliPipeline_h pipeline);
 
+/** Gets the parameters of a pipeline.
+ *
+ * The parameters are the ones in effect: for a deserialized pipeline, those read from the
+ * serialized pipeline, updated with the overrides passed to `daliPipelineDeserialize`, with
+ * defaults filled in. A parameter without a value has its `_present` flag cleared and its value
+ * zeroed: `device_id` of a CPU-only pipeline, and `seed` unless one was given (the pipeline
+ * then uses a random seed).
+ *
+ * @param pipeline    [in]  The pipeline
+ * @param out_params  [out] A pointer to the location where the parameters are written.
+ *
+ * @retval DALI_SUCCESS
+ * @retval DALI_ERROR_INVALID_HANDLE      `pipeline` is not a valid pipeline handle
+ * @retval DALI_ERROR_INVALID_ARGUMENT    `out_params` is NULL
+ */
+DALI_API daliResult_t daliPipelineGetParams(
+  daliPipeline_h pipeline,
+  daliPipelineParams_t *out_params);
+
 /** Creates a DALI pipeline from a serialized one.
  *
  * This function creates and deserializes a pipeline. The parameters are used to override
@@ -456,6 +522,25 @@ DALI_API daliResult_t daliPipelineDeserialize(
   const void *serialized_pipeline,
   size_t serialized_pipeline_size,
   const daliPipelineParams_t *param_overrides);
+
+/** Checks whether a buffer contains a serialized DALI pipeline.
+ *
+ * Only the format is checked. No pipeline is created, so neither the operators nor the
+ * parameters (such as the device id) are validated.
+ *
+ * @param out_is_deserializable [out] Receives 1 if the buffer contains a serialized pipeline,
+ *                                    0 otherwise.
+ * @param serialized_pipeline   [in]  A raw memory buffer
+ * @param serialized_pipeline_size    The length, in bytes, of the `serialized_pipeline` buffer
+ *
+ * @retval DALI_SUCCESS                   the check was made; the result is in
+ *                                        `*out_is_deserializable`
+ * @retval DALI_ERROR_INVALID_ARGUMENT    `out_is_deserializable` or `serialized_pipeline` is NULL
+ */
+DALI_API daliResult_t daliPipelineIsDeserializable(
+  daliBool *out_is_deserializable,
+  const void *serialized_pipeline,
+  size_t serialized_pipeline_size);
 
 
 /** Adds an external input to the pipeline.
