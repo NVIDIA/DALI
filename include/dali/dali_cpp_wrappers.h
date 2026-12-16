@@ -1,4 +1,4 @@
-    // Copyright (c) 2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+    // Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -74,7 +74,7 @@ class RefCountedHandle {
 
   void reset() noexcept {
     if (*this)
-        Actual::DecRef(handle_);
+        Actual::DecRef(handle_);  // if DecRef throws, this function will terminate the process
     handle_ = Actual::null_handle();
   }
 
@@ -99,7 +99,7 @@ class Resource##Handle : public dali::UniqueHandle<dali##Resource##_h, Resource#
   using UniqueHandle<dali##Resource##_h, Resource##Handle>::UniqueHandle; \
   static void DestroyHandle(dali##Resource##_h h) { \
     auto result = dali##Resource##Destroy(h); \
-    if (result != DALI_SUCCESS) { \
+    if (result != DALI_SUCCESS && result != DALI_ERROR_UNLOADING) { \
         throw std::runtime_error(daliGetLastErrorMessage()); \
     } \
   } \
@@ -121,7 +121,7 @@ class Resource##Handle \
   static int DecRef(dali##Resource##_h h) { \
     int ref = 0; \
     auto result = dali##Resource##DecRef(h, &ref); \
-    if (result != DALI_SUCCESS) { \
+    if (result != DALI_SUCCESS && result != DALI_ERROR_UNLOADING) { \
         throw std::runtime_error(daliGetLastErrorMessage()); \
     } \
     return ref; \
