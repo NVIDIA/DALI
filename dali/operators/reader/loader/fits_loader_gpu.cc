@@ -17,6 +17,7 @@
 #include <fitsio.h>
 #include <cstdlib>
 #include <memory>
+#include <string>
 #include <stdexcept>
 
 #include "dali/core/common.h"
@@ -29,6 +30,32 @@
 
 namespace dali {
 
+namespace {
+
+/** @brief Returns the ZCMPTYPE name of a cfitsio compression type code. */
+std::string CompressionTypeName(int compress_type) {
+  switch (compress_type) {
+    case RICE_1:
+      return "RICE_1";
+    case GZIP_1:
+      return "GZIP_1";
+    case GZIP_2:
+      return "GZIP_2";
+    case PLIO_1:
+      return "PLIO_1";
+    case HCOMPRESS_1:
+      return "HCOMPRESS_1";
+    case BZIP2_1:
+      return "BZIP2_1";
+    case NOCOMPRESS:
+      return "NOCOMPRESS";
+    default:
+      return make_string("unknown (", compress_type, ")");
+  }
+}
+
+}  // namespace
+
 void FitsLoaderGPU::ReadDataFromHDU(const fits::FitsHandle& current_file,
                                     const fits::HeaderData& header, FitsFileWrapperGPU& target,
                                     size_t output_idx) {
@@ -39,9 +66,17 @@ void FitsLoaderGPU::ReadDataFromHDU(const fits::FitsHandle& current_file,
     fitsfile *fptr = current_file;
     if (fptr->Fptr->compress_type != RICE_1)
       throw std::invalid_argument(make_string(
-          "GPU FITS reader supports only RICE_1 compression, got compression type ",
-          fptr->Fptr->compress_type, " in ", target.filename, "."));
+          "GPU FITS reader supports only RICE_1 compression, got ZCMPTYPE = ",
+          CompressionTypeName(fptr->Fptr->compress_type), " in ", target.filename,
+          ". Use device=\"cpu\" to read this file."));
     int64_t elem_size = header.type_info->size();
+    // Quantized floating-point images (negative ZBITPIX) and integer images whose BSCALE/BZERO
+    // make the output type wider or floating-point are valid but not decoded on the GPU.
+    if (header.zbitpix <= 0 || header.zbitpix != 8 * elem_size)
+      throw std::invalid_argument(make_string(
+          "GPU FITS reader supports only unscaled integer RICE_1 images, got ZBITPIX = ",
+          header.zbitpix, " with ", header.type(), " output in ", target.filename,
+          ". Use device=\"cpu\" to read this file."));
     if ((header.bytepix != 1 && header.bytepix != 2 && header.bytepix != 4) ||
         header.bytepix != elem_size || header.zbitpix != 8 * header.bytepix)
       throw std::invalid_argument(make_string(

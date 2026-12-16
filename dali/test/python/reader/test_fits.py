@@ -26,7 +26,7 @@ import random
 from nose2.tools import cartesian_params, params
 from nose_utils import assert_raises
 from test_utils import to_array, get_dali_extra_path
-from numpy.testing import assert_array_equal
+from numpy.testing import assert_allclose, assert_array_equal
 
 
 def enum_product(*params):
@@ -327,6 +327,52 @@ def test_rice_mismatched_bytepix(dtype, bytepix):
             hdus[1].header["ZVAL2"] = bytepix
         with assert_raises(ValueError, glob=f"*got BYTEPIX = {bytepix}, expected*"):
             _read_rice_image(filename)
+
+
+class UnsupportedImage(enum.Enum):
+    # Quantized floating-point image (ZBITPIX = -32).
+    FLOAT = "float"
+    # Integer image with a non-integer BSCALE, read as floating-point.
+    SCALED = "scaled"
+    # Compression other than RICE_1.
+    GZIP = "gzip"
+
+
+def _write_unsupported_image(filename, kind):
+    data = np.arange(640, dtype=np.int16).reshape(2, 320)
+    if kind is UnsupportedImage.FLOAT:
+        hdu = fits.CompImageHDU(
+            data.astype(np.float32) * 0.5, compression_type="RICE_1", tile_shape=(1, 320)
+        )
+    elif kind is UnsupportedImage.SCALED:
+        hdu = fits.CompImageHDU(
+            data.astype(np.float32) * 0.1, compression_type="RICE_1", tile_shape=(1, 320)
+        )
+        hdu.scale("int16", bscale=0.1, bzero=0)
+    elif kind is UnsupportedImage.GZIP:
+        hdu = fits.CompImageHDU(data, compression_type="GZIP_1", tile_shape=(1, 320))
+    else:
+        raise ValueError(f"Unknown unsupported image kind: {kind!r}.")
+    fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(filename, overwrite=True)
+    with fits.open(filename) as hdus:
+        return np.array(hdus[1].data)
+
+
+@params(
+    (UnsupportedImage.FLOAT, "*only unscaled integer RICE_1 images, got ZBITPIX = -32 *"),
+    (UnsupportedImage.SCALED, "*only unscaled integer RICE_1 images, got ZBITPIX = 16 *"),
+    (UnsupportedImage.GZIP, "*only RICE_1 compression, got ZCMPTYPE = GZIP_1 *"),
+)
+def test_rice_unsupported_image(kind, message):
+    with tempfile.TemporaryDirectory() as root:
+        filename = os.path.join(root, "image.fits")
+        expected = _write_unsupported_image(filename, kind)
+        with assert_raises(ValueError, glob=message + 'Use device="cpu"*'):
+            _read_rice_image(filename, "gpu")
+        # The error message points to the CPU reader, which must read these files.
+        output = _read_rice_image(filename, "cpu")
+        assert output.dtype == expected.dtype
+        assert_allclose(output, expected, rtol=1e-6)
 
 
 def _check_truncated_tile(output, expected, tile_idx, length):
