@@ -1,0 +1,14 @@
+schema_version: 1
+
+harbor:
+  n_concurrent: 1
+  timeout_multiplier: 2
+  sandbox:
+    templates:
+      claude-code: harbor-eval-dali-cpu-claude-code
+      codex: harbor-eval-dali-cpu-codex
+  pre_agent_setup:
+    # Restore the pinned timm, docTR and lightly sources and local speedups
+    # from the prebuilt image; editable installs retain these workspace paths.
+    - cp -Rf /opt/eval/workspace/. /workspace/
+    - python -c "import cv2, timm; from doctr.io import DocumentFile; from lightly.transforms import SwaVTransform"
