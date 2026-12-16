@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2023, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <string>
 #include <numeric>
+#include <stdexcept>
+#include <string>
 #include "dali/core/common.h"
 #include "dali/core/error_handling.h"
 #include "dali/operators/decoder/audio/generic_decoder.h"
@@ -169,7 +170,12 @@ void NemoAsrLoader::ReadSample(AsrSample& sample) {
   int64_t offset, length;
   std::tie(offset, length) =
       ProcessOffsetAndLength(meta, entry.offset, entry.duration);
-  assert(0 < length && length <= meta.length && "Unexpected length");
+  if (length <= 0 || length > meta.length)
+    throw std::invalid_argument(
+        make_string("Audio segment must contain at least one sample. Requested offset ",
+                    entry.offset, " s and duration ", entry.duration, " s for file '",
+                    entry.audio_filepath, "' produced ", length,
+                    " samples; expected between 1 and ", meta.length, " samples."));
   meta.length = length;
 
   sample.shape_ = DecodedAudioShape(meta, sample_rate_, downmix_);
