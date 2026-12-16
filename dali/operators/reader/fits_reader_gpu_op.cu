@@ -1,4 +1,4 @@
-// Copyright (c) 2023-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2023-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <climits>
 #include <string>
 #include <vector>
 
@@ -22,19 +23,28 @@
 namespace dali {
 
 template <typename T>
-__device__ unsigned int read_lastpix(unsigned char *compressed_tile) {
+__device__ unsigned int read_lastpix(const unsigned char *compressed_tile) {
   unsigned int lastpix = 0;
   for (size_t i = 0; i < sizeof(T); ++i) {
-    unsigned char bytevalue = compressed_tile[i];
+    unsigned int bytevalue = compressed_tile[i];
     lastpix = lastpix | (bytevalue << ((sizeof(T) - i - 1) << 3));
   }
   return lastpix;
 }
 
+/**
+ * @brief Decodes one Rice-compressed tile without reading past `compressed_size` bytes.
+ *
+ * @return The number of pixels decoded: `tile_size` on success, fewer if the tile is truncated
+ *         or contains an invalid Rice code.
+ */
 template <typename T>
-__global__ void rice_decompress(unsigned char *compressed_data, T *uncompressed_data,
-                                const int64_t *tile_offset, const int64_t *tile_size, int blocksize,
-                                int64_t tiles, int64_t maxtilelen, double bscale, double bzero) {
+__device__ int64_t RiceDecodeTile(const unsigned char *compressed_tile, int64_t compressed_size,
+                                  T *uncompressed_data, int64_t tile_size, int blocksize) {
+  // Include both the initial pixel and the first Rice block header.
+  if (compressed_size <= static_cast<int64_t>(sizeof(T)))
+    return 0;
+  const unsigned char *tile_end = compressed_tile + compressed_size;
   const int fsbits[3] = {3, 4, 5};
   const int fsmax[3] = {6, 14, 25};
   const int nonzero_count[256] = {
@@ -48,102 +58,133 @@ __global__ void rice_decompress(unsigned char *compressed_data, T *uncompressed_
       8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
       8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8};
 
+  int k;
+  int64_t i, imax;
+  int fs;
+  int64_t nbits, nzero;
+  unsigned int b, diff, lastpix;
+  int bbits, bytelog2;
+
+  bytelog2 = 0;
+  for (int i = sizeof(T); i > 1; i >>= 1) {
+    ++bytelog2;
+  }
+  bbits = 1 << fsbits[bytelog2];
+
+  lastpix = read_lastpix<T>(compressed_tile);
+  compressed_tile += sizeof(T);
+  b = *compressed_tile++;
+
+  nbits = 8;
+  for (i = 0; i < tile_size;) {
+    nbits -= fsbits[bytelog2];
+    while (nbits < 0) {
+      if (compressed_tile == tile_end)
+        return i;
+      b = (b << 8) | (*compressed_tile++);
+      nbits += 8;
+    }
+    fs = static_cast<int>(b >> nbits) - 1;
+    if (fs > fsmax[bytelog2])
+      return i;
+
+    b &= (1 << nbits) - 1;
+    imax = i + (blocksize < tile_size - i ? blocksize : tile_size - i);
+    if (fs < 0) {
+      for (; i < imax; i++) {
+        uncompressed_data[i] = lastpix;
+      }
+    } else if (fs == fsmax[bytelog2]) {
+      for (; i < imax; i++) {
+        k = bbits - nbits;
+        diff = nbits ? b << k : 0;
+        for (k -= 8; k >= 0; k -= 8) {
+          if (compressed_tile == tile_end)
+            return i;
+          b = *compressed_tile++;
+          diff |= b << k;
+        }
+        if (nbits > 0) {
+          if (compressed_tile == tile_end)
+            return i;
+          b = *compressed_tile++;
+          diff |= b >> (-k);
+          b &= (1 << nbits) - 1;
+        } else {
+          b = 0;
+        }
+
+        if ((diff & 1) == 0) {
+          diff = diff >> 1;
+        } else {
+          diff = ~(diff >> 1);
+        }
+        uncompressed_data[i] = diff + lastpix;
+        lastpix = uncompressed_data[i];
+      }
+    } else {
+      for (; i < imax; i++) {
+        while (b == 0) {
+          nbits += 8;
+          if (compressed_tile == tile_end)
+            return i;
+          b = *compressed_tile++;
+        }
+        nzero = nbits - nonzero_count[b];
+        if (nzero > (UINT_MAX >> fs))
+          return i;
+        nbits -= nzero + 1;
+        b ^= 1 << nbits;
+        nbits -= fs;
+        while (nbits < 0) {
+          if (compressed_tile == tile_end)
+            return i;
+          b = (b << 8) | (*compressed_tile++);
+          nbits += 8;
+        }
+        diff = (static_cast<unsigned int>(nzero) << fs) | (b >> nbits);
+        b &= (1 << nbits) - 1;
+
+        if ((diff & 1) == 0) {
+          diff = diff >> 1;
+        } else {
+          diff = ~(diff >> 1);
+        }
+        uncompressed_data[i] = diff + lastpix;
+        lastpix = uncompressed_data[i];
+      }
+    }
+  }
+
+  return tile_size;
+}
+
+/**
+ * @brief Decodes Rice-compressed tiles, one tile per thread.
+ *
+ * Like the nvCOMP-based inflate operator, decoding errors are not reported to the host. A tile that
+ * is truncated or contains an invalid Rice code is decoded up to the error, and the rest of it is
+ * filled with zeros, so the output never contains uninitialized memory.
+ */
+template <typename T>
+__global__ void rice_decompress(const unsigned char *compressed_data, T *uncompressed_data,
+                                const int64_t *tile_offset, const int64_t *tile_size, int blocksize,
+                                int64_t tiles, int64_t maxtilelen, double bscale, double bzero) {
   int index = blockIdx.x * blockDim.x + threadIdx.x;
   int stride = blockDim.x * gridDim.x;
   for (int64_t tile = index; tile < tiles; tile += stride) {
-    unsigned char *compressed_tile = compressed_data + tile_offset[tile];
-    int i, imax, k;
-    int nbits, nzero, fs;
-    unsigned int b, diff, lastpix;
-    int bbits, bytelog2;
-    int64_t beg;
-
-    bytelog2 = 0;
-    for (int i = sizeof(T); i > 1; i >>= 1) {
-      ++bytelog2;
-    }
-    bbits = 1 << fsbits[bytelog2];
-
-    lastpix = read_lastpix<T>(compressed_tile);
-    compressed_tile += sizeof(T);
-    b = *compressed_tile++;
-
-    beg = tile * maxtilelen;
-    nbits = 8;
-    for (i = 0; i < tile_size[tile];) {
-      nbits -= fsbits[bytelog2];
-      while (nbits < 0) {
-        b = (b << 8) | (*compressed_tile++);
-        nbits += 8;
-      }
-      fs = (b >> nbits) - 1;
-
-      b &= (1 << nbits) - 1;
-      imax = i + blocksize;
-      if (imax > tile_size[tile]) {
-        imax = tile_size[tile];
-      }
-      if (fs < 0) {
-        for (; i < imax; i++) {
-          uncompressed_data[beg + i] = lastpix;
-        }
-      } else if (fs == fsmax[bytelog2]) {
-        for (; i < imax; i++) {
-          k = bbits - nbits;
-          diff = b << k;
-          for (k -= 8; k >= 0; k -= 8) {
-            b = *compressed_tile++;
-            diff |= b << k;
-          }
-          if (nbits > 0) {
-            b = *compressed_tile++;
-            diff |= b >> (-k);
-            b &= (1 << nbits) - 1;
-          } else {
-            b = 0;
-          }
-
-          if ((diff & 1) == 0) {
-            diff = diff >> 1;
-          } else {
-            diff = ~(diff >> 1);
-          }
-          uncompressed_data[beg + i] = diff + lastpix;
-          lastpix = uncompressed_data[beg + i];
-        }
-      } else {
-        for (; i < imax; i++) {
-          while (b == 0) {
-            nbits += 8;
-            b = *compressed_tile++;
-          }
-          nzero = nbits - nonzero_count[b];
-          nbits -= nzero + 1;
-          b ^= 1 << nbits;
-          nbits -= fs;
-          while (nbits < 0) {
-            b = (b << 8) | (*compressed_tile++);
-            nbits += 8;
-          }
-          diff = (nzero << fs) | (b >> nbits);
-          b &= (1 << nbits) - 1;
-
-          if ((diff & 1) == 0) {
-            diff = diff >> 1;
-          } else {
-            diff = ~(diff >> 1);
-          }
-          uncompressed_data[beg + i] = diff + lastpix;
-          lastpix = uncompressed_data[beg + i];
-        }
-      }
-    }
-
+    T *tile_data = uncompressed_data + tile * maxtilelen;
+    int64_t decoded = RiceDecodeTile(compressed_data + tile_offset[tile],
+                                     tile_offset[tile + 1] - tile_offset[tile], tile_data,
+                                     tile_size[tile], blocksize);
     if (bscale != 1. || bzero != 0.) {
-      for (int j = 0; j < tile_size[tile]; ++j) {
-        uncompressed_data[beg + j] = static_cast<std::make_signed_t<T>>(
-            static_cast<std::make_signed_t<T>>(uncompressed_data[beg + j]) * bscale + bzero);
+      for (int64_t j = 0; j < decoded; ++j) {
+        tile_data[j] = static_cast<std::make_signed_t<T>>(
+            static_cast<std::make_signed_t<T>>(tile_data[j]) * bscale + bzero);
       }
+    }
+    for (int64_t j = decoded; j < tile_size[tile]; ++j) {
+      tile_data[j] = 0;
     }
   }
 }
