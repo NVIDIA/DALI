@@ -67,8 +67,8 @@ PipelineParams ToCppParams(const daliPipelineParams_t &params) {
   return cpp_params;
 }
 
-daliPipelineParams_t FromCppParams(const PipelineParams &cpp_params) {
-  daliPipelineParams_t params = {};
+void FromCppParams(daliPipelineParams_t &params, const PipelineParams &cpp_params) {
+  params = {};
 
   if (cpp_params.max_batch_size)
     DALI_SET_PARAM(params, max_batch_size, *cpp_params.max_batch_size);
@@ -94,7 +94,6 @@ daliPipelineParams_t FromCppParams(const PipelineParams &cpp_params) {
     DALI_SET_PARAM(params, enable_memory_stats, *cpp_params.enable_memory_stats);
   if (cpp_params.bytes_per_sample_hint)
     DALI_SET_PARAM(params, bytes_per_sample_hint, *cpp_params.bytes_per_sample_hint);
-  return params;
 }
 
 namespace {
@@ -355,7 +354,7 @@ daliResult_t daliPipelineGetParams(
   DALI_PROLOG();
   auto pipe = ToPointer(pipeline);
   CHECK_OUTPUT(out_params);
-  *out_params = FromCppParams(pipe->Unwrap()->GetParams());
+  FromCppParams(*out_params, pipe->Unwrap()->GetParams());
   DALI_EPILOG();
 }
 
