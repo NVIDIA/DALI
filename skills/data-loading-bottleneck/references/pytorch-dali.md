@@ -82,9 +82,9 @@ for keys only when it determines the consumed content.
 
 Inspect the consumer from the replay boundary through the complete update for value- or
 order-dependent branches, routing, sparsity, compilation, skipped updates, and stateful
-caches. Match their controlling inputs or show unchanged execution. Keep the model,
-optimizer, precision, initial state, steps, and synchronization fixed. Ordinary numerical
-divergence is acceptable when timed work stays the same.
+caches. Match their controlling inputs or show that any difference is too small to change
+the verdict. Keep the model, optimizer, precision, initial state, steps, and synchronization
+fixed. Ordinary numerical divergence is acceptable when timed work stays the same.
 
 For multiple ranks, cache the bounded source independently per rank while preserving
 rank-local sharding and `set_epoch`. Confirm producers are quiescent during replay. Inspect
