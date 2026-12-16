@@ -141,6 +141,8 @@ def test_pad_symmetric_single_gpu(mode, padding):
         [1, 1, 0, 0],
         [0, 0, 1, 1],
         [0, 1, 0, 1],
+        [1],
+        [3],
         [1, 0],
         [0, 1],
         [2, 0],
@@ -165,6 +167,8 @@ def test_pad_multi_cpu(mode: str, padding: list):
         [1, 1, 0, 0],
         [0, 0, 1, 1],
         [0, 1, 0, 1],
+        [1],
+        [3],
         [1, 0],
         [0, 1],
         [2, 0],
@@ -196,7 +200,7 @@ def test_constant_pad_gpu(padding: list, fill):
 
 @cartesian_params(
     ("constant", "reflect", "symmetric", "edge"),
-    ([1, 2, 3, 4], [2, 2, 2, 2], [3, 0]),
+    ([1, 2, 3, 4], [2, 2, 2, 2], [3, 0], [3]),
 )
 def test_pad_pil_images_cpu(mode, padding):
     _test_pad_pil_images(mode, padding, "cpu")
@@ -205,7 +209,7 @@ def test_pad_pil_images_cpu(mode, padding):
 @unittest.skipUnless(torch.cuda.is_available(), "CUDA is not available")
 @cartesian_params(
     ("constant", "reflect", "symmetric", "edge"),
-    ([1, 2, 3, 4], [2, 2, 2, 2], [3, 0]),
+    ([1, 2, 3, 4], [2, 2, 2, 2], [3, 0], [3]),
 )
 def test_pad_pil_images_gpu(mode, padding):
     _test_pad_pil_images(mode, padding, "gpu")
