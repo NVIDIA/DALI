@@ -98,6 +98,11 @@ READERS = _expand_reader_test_cases(
             ndd.experimental.readers.Video,
             {"filenames": video_files, "sequence_length": 3},
         ),
+        (
+            fn.experimental.readers.video_resize,
+            ndd.experimental.readers.VideoResize,
+            {"filenames": video_files, "sequence_length": 3, "resize_x": 64, "resize_y": 48},
+        ),
         (fn.readers.caffe, ndd.readers.Caffe, {"path": caffe_dir}),
         (fn.readers.caffe2, ndd.readers.Caffe2, {"path": caffe2_dir}),
         (
