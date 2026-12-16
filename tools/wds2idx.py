@@ -162,7 +162,7 @@ class IndexCreator:
         )
         farchive = tarfile.open(self.uri)
         for member in iter(farchive):
-            if member.type != tarfile.REGTYPE:
+            if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE):
                 continue
             offset = farchive.fileobj.tell()
             yield offset, member.name, member.size
