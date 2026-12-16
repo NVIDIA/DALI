@@ -2,7 +2,7 @@
 name: data-loading-bottleneck
 description: "Diagnose input-bound PyTorch training. Use for low or bursty GPU utilization, slow batches, num_workers tuning, preprocessing regressions, or input stalls. Not for model/kernel optimization."
 license: Apache-2.0
-compatibility: Requires Linux, Python, Git, an NVIDIA GPU and driver, and CUDA-enabled PyTorch.
+compatibility: Requires Linux, Python 3.10+, Git, an NVIDIA GPU and driver, and CUDA-enabled PyTorch.
 permissions:
   - file_read
   - file_write
@@ -57,9 +57,9 @@ production Python:
 
 For remote or custom input, use `--data-source <description>` instead of `--data-path`.
 Preflight records only the description, while the production run validates access. Stop on a
-hard blocker. If a sandbox hides the accelerator, rerun preflight and GPU work in production.
-CPU execution is not a substitute. Record any environment change made in response to a
-warning.
+hard blocker. If a sandbox hides the accelerator, rerun preflight and GPU work with GPU
+access obtained through the agent's normal permission flow. CPU execution is not a
+substitute. Record any environment change made in response to a warning.
 
 Start with the replay-support result from preflight. If replay is unavailable, use
 `torch.version.cuda` to choose one package, then make one isolated installation attempt

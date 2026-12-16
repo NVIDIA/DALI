@@ -20,7 +20,7 @@ Select the rank with a launcher wrapper:
 production_python=${1:?production Python required}
 shift
 if [ "${RANK:?torchrun did not set RANK}" = "${PROFILE_RANK:-0}" ]; then
-  exec nsys profile --output="${PROFILE_OUTPUT:-data-loading-rank-${RANK}}" <options> "$production_python" "$@"
+  exec nsys profile --output="${PROFILE_OUTPUT:-<artifact-dir>/data-loading-rank-${RANK}}" <options> "$production_python" "$@"
 fi
 exec "$production_python" "$@"
 ```
