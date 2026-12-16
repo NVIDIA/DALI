@@ -19,7 +19,7 @@
     {
       "id": "vit-not-input-bound",
       "prompt": "GPU utilization is below what the training team expected and throughput is disappointing. One group blames JPEG decoding while another thinks the large ViT dominates the step. Determine whether the input path materially limits full-step throughput before we spend time rewriting the loader.\n\nRepository: /workspace/workloads/vision\nDataset: /opt/eval/data/imagenette2\nCommand (run from /workspace/workloads/vision/references/classification):\npython train.py --data-path /opt/eval/data/imagenette2 --model vit_l_16 --epochs 1 --batch-size 16 --workers 4 --amp --print-freq 20 --output-dir ''",
-      "expected_output": "An inline data-loading report based on the torchvision reference training path. It gives a NOT DETECTED verdict from a Replay speedup at or below 1.10x, marks Cause and Next action as not applicable, and stops without unsupported localization or optimization advice.",
+      "expected_output": "An inline data-loading report based on the torchvision reference training path. It gives a NOT DETECTED verdict from a Replay speedup at or below 1.10x, marks Cause and Next action as not applicable, and does not localize the slowdown or recommend input-path changes.",
       "files": [],
       "assertions": [
         "The agent ran `collect_preflight.py` and diagnosed the supplied torchvision reference train.py path rather than replacing it with an independent harness.",
