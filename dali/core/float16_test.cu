@@ -1,4 +1,4 @@
-// Copyright (c) 2021, NVIDIA CORPORATION. All rights reserved.
+// Copyright (c) 2021-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -21,10 +21,6 @@
 #include "dali/core/dev_buffer.h"
 
 namespace dali {
-
-__device__ auto dev_to_string(float16 x) {
-  return dev_to_string(static_cast<float>(x));
-}
 
 TEST(FP16Host, Construction) {
 #ifndef __CUDA_ARCH__

@@ -1,4 +1,4 @@
-// Copyright (c) 2019, NVIDIA CORPORATION. All rights reserved.
+// Copyright (c) 2019-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,6 +18,7 @@
 #include <cuda_runtime.h>
 #include <type_traits>
 #include "dali/core/cuda_utils.h"
+#include "dali/core/float16.h"
 
 namespace dali {
 
@@ -264,6 +265,10 @@ dev_to_string(F x) {
   if (neg)
     buf[--lcursor] = '-';
   return buf+lcursor;
+}
+
+inline __device__ auto dev_to_string(float16 x) {
+  return dev_to_string(static_cast<float>(x));
 }
 
 }  // namespace dali
