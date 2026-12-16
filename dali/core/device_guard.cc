@@ -16,6 +16,7 @@
 #include <vector>
 #include <stdexcept>
 #include "dali/core/device_guard.h"
+#include "dali/core/cuda_availability.h"
 #include "dali/core/cuda_error.h"
 
 namespace dali {
@@ -70,6 +71,9 @@ struct PrimaryContext {
 DeviceGuard::DeviceGuard(int new_device) :
   old_context_(INVALID_CONTEXT) {
   if (new_device >= 0) {
+    if (const char *reason = CUDAUnavailableReason()) {
+      throw std::runtime_error(reason);
+    }
     DALI_ENFORCE(cuInitChecked(),
       "Failed to load libcuda.so. "
       "Check your library paths and if the driver is installed correctly.");

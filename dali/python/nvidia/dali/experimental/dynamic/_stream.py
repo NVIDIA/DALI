@@ -222,7 +222,7 @@ def get_default_stream(device_id=None):
     This stream is used when not overridden by thread's current stream (see
     :func:`set_current_stream`).
     """
-    if _global_streams is None:
+    if _global_streams is None or _b.GetCUDADeviceCount() == 0:
         return None
     if device_id is None:
         device_id = _b.GetCUDACurrentDevice()

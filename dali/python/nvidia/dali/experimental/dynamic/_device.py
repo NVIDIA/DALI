@@ -55,11 +55,7 @@ class Device:
 
     @staticmethod
     def _default_device_type():
-        if _backend.GetCUDADeviceCount() > 0:
-            Device._default_device_type = lambda: "gpu"
-        else:
-            Device._default_device_type = lambda: "cpu"
-        return Device._default_device_type()
+        return "gpu" if _backend.GetCUDADeviceCount() > 0 else "cpu"
 
     def __init__(self, name: str, device_id: int | None = None):
         device_type, name_device_id = Device._split_device_type_and_id(name)
