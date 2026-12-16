@@ -26,8 +26,9 @@
 
 namespace dali {
 
-FramesDecoderCpu::FramesDecoderCpu(const std::string &filename, DALIImageType image_type)
-    : FramesDecoderBase(filename, image_type) {
+FramesDecoderCpu::FramesDecoderCpu(const std::string &filename, DALIImageType image_type,
+                                   int num_threads)
+    : FramesDecoderBase(filename, image_type), num_threads_(std::max(num_threads, 1)) {
   is_valid_ = is_valid_ && SelectVideoStream();
 }
 
@@ -337,6 +338,11 @@ bool FramesDecoderCpu::SelectVideoStream(int stream_id) {
   DALI_ENFORCE(ret >= 0, make_string("Could not fill the codec based on parameters: ",
                                      av_error_string(ret)));
 
+  if (num_threads_ > 1) {
+    // Frame threading: the same frames, each returned num_threads_ - 1 packets later
+    codec_ctx_->thread_count = num_threads_;
+    codec_ctx_->thread_type = FF_THREAD_FRAME;
+  }
   ret = avcodec_open2(codec_ctx_, codec_, nullptr);
   if (ret != 0) {
     DALI_WARN(make_string("Could not initialize codec context: ", av_error_string(ret)));

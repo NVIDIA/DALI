@@ -64,8 +64,9 @@ struct LanePlan {
   // The estimated work, in pictures (see PlanLanes); it treats all pictures as equally costly
   int64_t load = 0;
   // The part of `load` that is pictures (not openings or resets): an estimate of the pictures the
-  // decoder goes through (see FramesDecoderBase::DecodeWork). It is exactly the CPU decoder's
-  // DecodedPictures when the lanes' decoders are where LaneStart says; the GPU decoder leaves out
+  // decoder goes through (see FramesDecoderBase::DecodeWork). It is the CPU decoder's
+  // DecodedPictures when the lanes' decoders are where LaneStart says, apart from frame threading
+  // (see FramesDecoderBase::AddDecodeWork); the GPU decoder leaves out
   // the H.264 non-reference pictures it skips, and counts a VP9 superframe or a field pair as more
   // than one picture.
   int64_t pictures = 0;

@@ -478,10 +478,10 @@ class DLL_PUBLIC FramesDecoderBase {
    * before the seek).
    *
    * The CPU decoder accepts only codecs without frame reordering (VP8, VP9, MJPEG, see
-   * FramesDecoderCpu::SelectVideoStream), where the estimate is exact. If it ever accepted a
-   * codec with reordering (e.g. H.264), libavcodec could need packets beyond a frame's own
-   * position before it returns the frame (its decoder delay), and the CPU would decode more than
-   * estimated.
+   * FramesDecoderCpu::SelectVideoStream), so the frames it returns are the ones estimated. With
+   * frame threading, libavcodec reads one more packet per extra thread before it returns a frame
+   * (its decoder delay), as it would for a codec with reordering (e.g. H.264): the pictures it
+   * decodes past the last frame of a sample are not counted.
    */
   static void AddDecodeWork(const FrameIndex &index, DecodePosition &pos, int frame,
                             DecodeWork &work);
