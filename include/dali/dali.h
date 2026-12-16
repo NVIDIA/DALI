@@ -226,7 +226,13 @@ static inline daliResult_t daliReleaseUnusedMemory() {
 
 /** Loads a DALI plugin library, registering the operators it contains.
  *
- * Loading the same library again has no effect.
+ * Loading the same file again has no effect.
+ *
+ * @warning Loading a different file that registers an operator that is already registered, e.g.
+ *          a copy of a plugin that is already loaded, terminates the process.
+ *
+ * @warning The operators are registered in global registries that are not synchronized: this
+ *          function must not be called while another thread is calling any DALI function.
  *
  * @param lib_path  The path to the library. A name without a slash is looked up the way `dlopen`
  *                  does it, e.g. in LD_LIBRARY_PATH.
@@ -242,6 +248,8 @@ DALI_API daliResult_t daliPluginLoadLibrary(const char *lib_path);
  * A file is loaded as a plugin if its name starts with `libdali_` and ends with `.so`.
  * A path that is not a directory is ignored.
  *
+ * @warning The warnings of `daliPluginLoadLibrary` apply to each library loaded.
+ *
  * @retval DALI_SUCCESS
  * @retval DALI_ERROR_INVALID_ARGUMENT    `plugin_dir` is NULL
  * @retval DALI_ERROR_INVALID_OPERATION   one of the libraries could not be loaded
@@ -252,8 +260,10 @@ DALI_API daliResult_t daliPluginLoadDirectory(const char *plugin_dir);
  *
  * If the DALI_PRELOAD_PLUGINS environment variable is set, it is a colon-separated list of plugin
  * libraries and directories to load. Otherwise, the plugins are loaded from the `plugin`
- * directory next to libdali.so; libraries in it that fail to load are skipped.
+ * directory next to libdali.so. In both cases, libraries that cannot be opened are skipped.
  * Only the first call in a process has an effect.
+ *
+ * @warning The warnings of `daliPluginLoadLibrary` apply to each library loaded.
  */
 DALI_API daliResult_t daliPluginLoadDefaults();
 
