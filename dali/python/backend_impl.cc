@@ -2543,6 +2543,20 @@ void ExposePipelineParams(py::module &m) {
   .def_readwrite("bytes_per_sample_hint", &PipelineParams::bytes_per_sample_hint);
 }
 
+// Don't fill a py::tuple item by item: a conversion may block and let the free-threaded GC run,
+// after which PyTuple_SetItem treats the tuple as shared and fails.
+static py::tuple OutputsToTuple(Workspace &ws) {
+  py::list outs;
+  for (int i = 0; i < ws.NumOutput(); i++) {
+    if (ws.OutputIsType<CPUBackend>(i)) {
+      outs.append(ws.OutputPtr<CPUBackend>(i));
+    } else {
+      outs.append(ws.OutputPtr<GPUBackend>(i));
+    }
+  }
+  return py::tuple(outs);
+}
+
 void ExposePipeline(py::module &m) {
   py::class_<Pipeline, PyPipeline>(m, "Pipeline")
     .def(py::init(
@@ -2626,15 +2640,7 @@ void ExposePipeline(py::module &m) {
             py::gil_scoped_release interpreter_unlock{};
             p->Outputs(&ws);
           }
-          py::tuple outs(ws.NumOutput());
-          for (int i = 0; i < ws.NumOutput(); ++i) {
-            if (ws.OutputIsType<CPUBackend>(i)) {
-              outs[i] = ws.OutputPtr<CPUBackend>(i);
-            } else {
-              outs[i] = ws.OutputPtr<GPUBackend>(i);
-            }
-          }
-          return outs;
+          return OutputsToTuple(ws);
         },
         "cuda_stream"_a = py::none(),
         py::return_value_policy::take_ownership)
@@ -2649,16 +2655,7 @@ void ExposePipeline(py::module &m) {
             py::gil_scoped_release interpreter_unlock{};
             p->ShareOutputs(&ws);
           }
-
-          py::tuple outs(ws.NumOutput());
-          for (int i = 0; i < ws.NumOutput(); ++i) {
-            if (ws.OutputIsType<CPUBackend>(i)) {
-              outs[i] = ws.OutputPtr<CPUBackend>(i);
-            } else {
-              outs[i] = ws.OutputPtr<GPUBackend>(i);
-            }
-          }
-          return outs;
+          return OutputsToTuple(ws);
         },
         "cuda_stream"_a = py::none(),
         py::return_value_policy::take_ownership)
@@ -2989,15 +2986,7 @@ void ExposeWorkspace(py::module &m) {
       self.SetThreadPool(std::move(thread_pool));
     }, "thread_pool"_a)
     .def("GetOutputs", [](PyWorkspace &self) {
-      py::tuple ret(self.NumOutput());
-      for (int i = 0; i < self.NumOutput(); i++) {
-        if (self.OutputIsType<CPUBackend>(i)) {
-          ret[i] = self.OutputPtr<CPUBackend>(i);
-        } else {
-          ret[i] = self.OutputPtr<GPUBackend>(i);
-        }
-      }
-      return ret;
+      return OutputsToTuple(self);
     }, py::return_value_policy::take_ownership);
 }
 
