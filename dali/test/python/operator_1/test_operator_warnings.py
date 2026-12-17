@@ -18,7 +18,9 @@ from nose2.tools import params
 from test_utils import load_test_operator_plugin
 from nose_utils import assert_warns
 
-load_test_operator_plugin()
+
+def setUpModule():
+    load_test_operator_plugin()
 
 
 module_variants = [

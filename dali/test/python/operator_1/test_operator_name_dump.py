@@ -18,7 +18,9 @@ from nvidia.dali import pipeline_def, fn, ops
 from nose2.tools import params, cartesian_params
 from test_utils import load_test_operator_plugin
 
-load_test_operator_plugin()
+
+def setUpModule():
+    load_test_operator_plugin()
 
 
 def extract_str_from_tl(out):
