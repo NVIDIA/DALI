@@ -411,8 +411,8 @@ std::string MatroskaClip() {
 }
 
 // One Sintel clip of each kind, all with B-frames: no lead-in, only the IDR hidden (a single GOP),
-// a seek that lands on the hidden IDR, seeks that land on the shown IDRs, and a long lead-in (188
-// hidden pictures)
+// a seek to a shown IDR's own pts that lands on the hidden IDR, seeks that land on the shown IDRs,
+// and a long lead-in (188 hidden pictures)
 std::vector<std::string> SintelClipKinds() {
   return {SintelVideoFile(0), SintelClip(0, 3), SintelClip(0, 9), SintelClip(2, 5),
           SintelClip(2, 8)};
@@ -938,14 +938,19 @@ TEST_F(FramesDecoderGpuTest, IndexDecodeOrderLeadIn) {
     EXPECT_EQ(index.SeekDecodeIdx(0), 0) << path;
   }
   {
-    // The seek to the shown IDR (frame 60, packet 118) lands on the hidden one: mov searches the
-    // sync samples by decoding timestamp, offset by the edit list
-    FramesDecoderGpu decoder(SintelClip(0, 9));
+    // A seek to the pts of the shown IDR (frame 60, packet 118) lands on the hidden one (see
+    // RecordSeekLandings): the index seeks with the pts of a later frame of its GOP instead
+    auto path = SintelClip(0, 9);
+    FramesDecoderGpu decoder(path);
     decoder.BuildIndex();
     auto &index = decoder.GetIndex();
     ASSERT_TRUE(index[60].is_keyframe);
     EXPECT_EQ(index.DecodeIdx(60), 118);
-    EXPECT_EQ(index.SeekDecodeIdx(60), 0);
+    EXPECT_EQ(index.SeekDecodeIdx(60), index.DecodeIdx(60));
+    auto landings = SeekLandings(path, {index[60].pts, index.SeekTimestamp(60)});
+    ASSERT_EQ(landings.size(), 2u);
+    EXPECT_LT(landings[0], index[0].pts);  // on the hidden IDR
+    EXPECT_EQ(landings[1], index[60].pts);
   }
   {
     // Here the seeks to the shown IDRs land on them (as a demuxer of the test's own confirms: the
@@ -1281,6 +1286,16 @@ TEST_F(FramesDecoderGpuTest, PicturesNotReadAreNotMapped) {
   // the frames skipped are not mapped either: between the frames read, and before the first one
   check("stride 3", Strided(0, 40, 3));
   check("from frame 30", {30, 31});
+}
+
+TEST_F(FramesDecoderGpuTest, KeyframeSeekedByLaterFrameTimestampMatchesSequentialRead) {
+  constexpr int kShownIdr = 60;  // a seek to its own pts lands early, see IndexDecodeOrderLeadIn
+  auto path = SintelClip(0, 9);
+  FramesDecoderGpu decoder(path);
+  decoder.BuildIndex();
+  auto &index = decoder.GetIndex();
+  auto sequential = SequentialFrameHashes(path, index, {kShownIdr});
+  EXPECT_EQ(ReadAndHash(decoder, {kShownIdr})[0], sequential[kShownIdr]);
 }
 
 // An AVI with B-frames has timestamps in decoding order, so the decoder labels the pictures with
@@ -2007,7 +2022,8 @@ TEST_F(FramesDecoderGpuTest, IndexerGivesTheIndexOfTheDecoder) {
     paths.insert(paths.end(), vfr_hevc_videos_paths_.begin(), vfr_hevc_videos_paths_.end());
   }
   // Clips with packets hidden by an edit list, where BuildIndex asks the demuxer where seeks land
-  // (the reader caches the index built by FramesIndexer, so seek_decode_idx must match too)
+  // (the reader caches the index built by FramesIndexer, so seek_decode_idx and seek_timestamp
+  // must match too)
   paths.push_back(SintelClip(0, 9));
   paths.push_back(SintelClip(2, 8));
   ASSERT_FALSE(paths.empty());
