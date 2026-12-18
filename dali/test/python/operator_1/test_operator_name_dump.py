@@ -1,4 +1,4 @@
-# Copyright (c) 2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2024-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -12,9 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import importlib
+
 import numpy as np
 
-from nvidia.dali import pipeline_def, fn, ops
+from nvidia.dali import pipeline_def
 from nose2.tools import params, cartesian_params
 from test_utils import load_test_operator_plugin
 
@@ -33,18 +35,25 @@ def extract_str_from_tl(out):
     return arr.view(f"S{arr.shape[0]}")[0].decode("utf-8")
 
 
+# The operators are looked up in the tests: they only exist once setUpModule loads the plugin.
 module_variants = [
-    ("nvidia.dali.fn", fn.name_dump),
-    ("nvidia.dali.fn.sub", fn.sub.name_dump),
-    ("nvidia.dali.fn.sub.sub", fn.sub.sub.name_dump),
-    ("nvidia.dali.ops", ops.NameDump()),
-    ("nvidia.dali.ops.sub", ops.sub.NameDump()),
-    ("nvidia.dali.ops.sub.sub", ops.sub.sub.NameDump()),
+    "nvidia.dali.fn",
+    "nvidia.dali.fn.sub",
+    "nvidia.dali.fn.sub.sub",
+    "nvidia.dali.ops",
+    "nvidia.dali.ops.sub",
+    "nvidia.dali.ops.sub.sub",
 ]
 
 
+def get_name_dump_op(module):
+    api_module = importlib.import_module(module)
+    return api_module.name_dump if "fn" in module else api_module.NameDump()
+
+
 @params(*module_variants)
-def test_api_name(module, op):
+def test_api_name(module):
+    op = get_name_dump_op(module)
 
     @pipeline_def(batch_size=1, num_threads=1, device_id=0)
     def pipe():
@@ -65,8 +74,8 @@ def baseline_display_name(module, include_module):
 
 
 @cartesian_params(module_variants, [True, False])
-def test_op_name(module_op, include_module):
-    module, op = module_op
+def test_op_name(module, include_module):
+    op = get_name_dump_op(module)
 
     @pipeline_def(batch_size=1, num_threads=1, device_id=0)
     def pipe():
