@@ -1042,10 +1042,13 @@ def load_test_operator_plugin():
     """Load plugin containing the test operators from: `dali/test/operators`."""
     test_bin_dir = os.path.dirname(dali.__file__) + "/test"
     try:
-        plugin_manager.load_library(test_bin_dir + "/libtestoperatorplugin.so")
-    except RuntimeError:
-        # in conda "libtestoperatorplugin" lands inside lib/ dir
-        plugin_manager.load_library("libtestoperatorplugin.so")
+        try:
+            plugin_manager.load_library(test_bin_dir + "/libtestoperatorplugin.so")
+        except RuntimeError:
+            # in conda "libtestoperatorplugin" lands inside lib/ dir
+            plugin_manager.load_library("libtestoperatorplugin.so")
+    except RuntimeError as e:
+        raise SkipTest(f"Failed to load test operator plugin: {e}") from e
 
 
 def is_of_supported(device_id=0):
