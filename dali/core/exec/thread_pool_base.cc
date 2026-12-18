@@ -14,6 +14,7 @@
 
 #include "dali/core/exec/thread_pool_base.h"
 #include <unistd.h>
+#include <new>
 #include <stdexcept>
 #include <thread>
 
@@ -212,7 +213,10 @@ void ThreadPoolBase::Shutdown(bool join) {
     return;
   if (pid_ != getpid()) {
     // The threads exist only in the parent process: even detach() is UB, so leak them
-    new std::vector<std::thread>(std::move(threads_));
+    for (auto &t : threads_) {
+      new(&t) std::thread();
+    }
+    threads_.clear();
     return;
   }
   {
