@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 #include "dali/util/numpy.h"
+#include "dali/core/format.h"
 #include "dali/core/stream.h"
 
 
@@ -90,12 +91,23 @@ TEST(NumpyLoaderTest, RejectsOverflowingShapeWithZeroExtent) {
   for (const char *order : {"False", "True"}) {
     for (const char *shape : {"(0,1099511627776,1099511627776)", "(1099511627776,0,1099511627776)",
                               "(1099511627776,1099511627776,0)"}) {
-      ParseHeaderContents(target, std::string("{'descr':'<u1','fortran_order':") + order +
-                                      ",'shape':" + shape + ",}");
+      ParseHeaderContents(
+          target, make_string("{'descr':'<u1','fortran_order':", order, ",'shape':", shape, ",}"));
       EXPECT_THROW(target.size(), std::runtime_error) << order << " " << shape;
       EXPECT_THROW(target.nbytes(), std::runtime_error) << order << " " << shape;
     }
   }
+  // The product of the non-zero extents fits in size_t (2^63), but exceeds the int64 range.
+  ParseHeaderContents(target,
+                      "{'descr':'<u1','fortran_order':False,'shape':(0,2147483648,4294967296),}");
+  EXPECT_THROW(target.size(), std::runtime_error);
+  ParseHeaderContents(target,
+                      "{'descr':'<u1','fortran_order':False,'shape':(4294967296,2147483648),}");
+  EXPECT_THROW(target.size(), std::runtime_error);
+  // The largest representable element count is still accepted.
+  ParseHeaderContents(target,
+                      "{'descr':'<u1','fortran_order':False,'shape':(9223372036854775807,),}");
+  EXPECT_EQ(target.size(), static_cast<size_t>(std::numeric_limits<int64_t>::max()));
   // Legitimate empty arrays still work.
   ParseHeaderContents(target, "{'descr':'<u1','fortran_order':True,'shape':(0,5,7),}");
   EXPECT_EQ(target.size(), 0u);
