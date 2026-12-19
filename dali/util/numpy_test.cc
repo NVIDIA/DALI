@@ -84,6 +84,24 @@ TEST(NumpyLoaderTest, RejectsInvalidOrOverflowingShape) {
   EXPECT_THROW(target.nbytes(), std::runtime_error);
 }
 
+TEST(NumpyLoaderTest, RejectsOverflowingShapeWithZeroExtent) {
+  HeaderData target;
+  // The zero extent must not mask the overflow, regardless of its position or the order.
+  for (const char *order : {"False", "True"}) {
+    for (const char *shape : {"(0,1099511627776,1099511627776)", "(1099511627776,0,1099511627776)",
+                              "(1099511627776,1099511627776,0)"}) {
+      ParseHeaderContents(target, std::string("{'descr':'<u1','fortran_order':") + order +
+                                      ",'shape':" + shape + ",}");
+      EXPECT_THROW(target.size(), std::runtime_error) << order << " " << shape;
+      EXPECT_THROW(target.nbytes(), std::runtime_error) << order << " " << shape;
+    }
+  }
+  // Legitimate empty arrays still work.
+  ParseHeaderContents(target, "{'descr':'<u1','fortran_order':True,'shape':(0,5,7),}");
+  EXPECT_EQ(target.size(), 0u);
+  EXPECT_EQ(target.nbytes(), 0u);
+}
+
 TEST(NumpyLoaderTest, ParseHeaderPreservesErrno) {
   HeaderData target;
   const auto saved_errno = errno;
