@@ -129,6 +129,21 @@ TEST(BoxSimpleTest, overlaps_test) {
 }
 
 
+TEST(BoxSimpleTest, empty_boxes_do_not_overlap) {
+  const Box_t empty_boxes[] = {
+      {{5, 6}, {5, 6}},
+      {{5, 6}, {5, 9}},
+      {{5, 6}, {8, 6}}
+  };
+  for (const auto &box : empty_boxes) {
+    ASSERT_TRUE(box.empty());
+    EXPECT_FALSE(reference_box.overlaps(box));
+    EXPECT_FALSE(box.overlaps(reference_box));
+    EXPECT_TRUE(intersection(reference_box, box).empty());
+  }
+}
+
+
 TEST(BoxSimpleTest, volume_test) {
   ASSERT_EQ(boxes.size(), volumes.size()) << "Bad testing data";
   for (size_t i = 0; i < boxes.size(); i++) {
