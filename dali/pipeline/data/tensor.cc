@@ -45,7 +45,7 @@ void Tensor<Backend>::Copy(const Tensor<SrcBackend> &src, AccessOrder order) {
       src.raw_data(),
       src_device_id,
       this->size(),
-      copy_order.stream());
+      copy_order);
   copy_impl::SyncAfter(this->order(), copy_order);
 }
 
@@ -74,7 +74,7 @@ void Tensor<Backend>::Copy(
   type_.template Copy<Backend, CPUBackend>(
       this->raw_mutable_data(), dst_dev_id,
       data, std::nullopt,
-      this->size(), order.stream());
+      this->size(), order);
   order_.wait(order);
 }
 
