@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import fnmatch
+import glob
 from packaging.version import Version
 
 # Find file matching `pattern` in `path`
@@ -159,6 +160,26 @@ def is_conda_env():
 # Get compile and link flags for installed tensorflow
 
 
+def get_tf_dependency_include_flags(tf_cflags):
+    # Some TF wheels ship dependency headers only in Bazel's external repositories,
+    # although TF's public headers include them without that repository prefix.
+    include_dirs = [flag[2:] for flag in tf_cflags.split() if flag.startswith("-I")]
+    extra_flags = []
+    for header, pattern in (
+        ("utf8_validity.h", "*/third_party/utf8_range"),
+        ("ml_dtypes/include/float8.h", "*"),
+    ):
+        if any(os.path.isfile(os.path.join(root, header)) for root in include_dirs):
+            continue
+        for root in include_dirs:
+            candidates = sorted(glob.glob(os.path.join(root, "external", pattern, header)))
+            if candidates:
+                include_dir = candidates[0][: -len(header)].rstrip(os.sep)
+                extra_flags.append("-I" + include_dir)
+                break
+    return extra_flags
+
+
 def get_tf_build_flags():
     tf_cflags = ""
     tf_lflags = ""
@@ -184,6 +205,9 @@ def get_tf_build_flags():
             "Could not find Tensorflow. Tensorflow must be installed before installing"
             + "NVIDIA DALI TF plugin"
         )
+    extra_flags = get_tf_dependency_include_flags(tf_cflags)
+    if extra_flags:
+        tf_cflags += " " + " ".join(extra_flags)
     return (tf_cflags, tf_lflags)
 
 

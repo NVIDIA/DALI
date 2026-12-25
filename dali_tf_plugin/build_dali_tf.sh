@@ -27,9 +27,10 @@ TF_CONFIG=$($PYTHON - <<'PY'
 import shlex
 import tensorflow as tf
 from packaging.version import Version
-from dali_tf_plugin_utils import get_cpp_compiler
+from dali_tf_plugin_utils import get_cpp_compiler, get_tf_dependency_include_flags
 
 tf_cflags = tf.sysconfig.get_compile_flags()
+tf_cflags += get_tf_dependency_include_flags(" ".join(tf_cflags))
 tf_lflags = tf.sysconfig.get_link_flags()
 # Keep libc++ support here for planned libc++ prebuilts. The installer currently
 # skips prebuilts for libc++ TensorFlow; selecting artifacts by standard-library
