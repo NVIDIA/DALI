@@ -21,6 +21,7 @@ import tarfile
 import tempfile
 import unittest
 
+from nose2.tools import params
 from nose_utils import assert_raises
 
 
@@ -56,6 +57,72 @@ def test_wds2idx_gnu_tar_path_accepts_non_ascii_tar_member_name_with_spaces():
         _, name, size = entries[0]
         assert name == member_name
         assert size == len(payload)
+
+
+def _create_index(member_names, use_tarfile=False):
+    wds2idx = _load_wds2idx()
+    if use_tarfile:
+        wds2idx.which = lambda _: None
+
+    with tempfile.TemporaryDirectory() as test_dir:
+        tar_path = os.path.join(test_dir, "data.tar")
+        idx_path = os.path.join(test_dir, "data.idx")
+
+        with tarfile.open(tar_path, "w") as archive:
+            for member_name in member_names:
+                info = tarfile.TarInfo(name=member_name)
+                info.size = 5
+                archive.addfile(info, io.BytesIO(b"12345"))
+
+        with wds2idx.IndexCreator(tar_path, idx_path, verbose=False) as creator:
+            creator.create_index()
+
+        with open(idx_path) as index:
+            return index.read().splitlines()
+
+
+def test_wds2idx_index_stores_member_names():
+    # a space at the end of a name doesn't prevent the reader from loading the index
+    assert _create_index(["a_0/1.jpg", "a_0/1.cls", "2.jpg "]) == [
+        "v1.2 2",
+        "jpg 512 5 a_0/1.jpg cls 1536 5 a_0/1.cls",
+        "jpg  2560 5 2.jpg ",
+    ]
+
+
+def test_wds2idx_index_leaves_out_member_names_with_spaces():
+    # the reader splits the index on whitespace, so it would reject `photo 0.jpg` in a v1.2 index
+    assert _create_index(["1.jpg", "photo 0.jpg", "photo 0.cls", "2.jpg"]) == [
+        "v1.1 3",
+        "jpg 512 5",
+        "jpg 1536 5 cls 2560 5",
+        "jpg 3584 5",
+    ]
+
+
+def test_wds2idx_index_leaves_out_member_names_with_line_feeds():
+    # GNU tar escapes a line feed in its listing, `tarfile` doesn't
+    assert _create_index(["\n1.jpg"], use_tarfile=True) == ["v1.1 1", "jpg 512 5"]
+
+
+@params(
+    (["photo v1.5 final.jpg"], "5 final.jpg"),
+    (["photo."], ""),
+    (["photo 0."], ""),
+    # the reader would take the first file of the sample for its `jpg`
+    (["photo 0. jpg", "photo 0.jpg"], " jpg"),
+    (["photo 0.jpg ", "photo 0.jpg"], "jpg "),
+    # only the last name needs an index without the names
+    (["a.jpg ", "a.jpg", "b c.cls"], "jpg "),
+)
+def test_wds2idx_extension_that_cannot_be_stored_is_rejected(member_names, extension):
+    with assert_raises(ValueError, glob=f"The extension `{extension}` of the file *"):
+        _create_index(member_names)
+
+
+def test_wds2idx_extension_with_line_feed_is_rejected():
+    with assert_raises(ValueError, glob="The extension `\ncls` of the file *"):
+        _create_index(["1.jpg", "1.\ncls"], use_tarfile=True)
 
 
 def test_wds2idx_gnu_tar_path_accepts_member_owner_with_space():
