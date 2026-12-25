@@ -226,7 +226,7 @@ class IndexCreator:
                 if not fields or (not store_names and fields != [os.fsencode(extension)]):
                     raise ValueError(
                         f"The extension `{extension}` of the file `{name}` in {self.uri} is empty "
-                        "or contains whitespace, so it cannot be stored in the index file"
+                        "or contains whitespace, so it cannot be stored in the index file."
                     )
 
         version = self.index_file_version if store_names else self.index_file_version_no_names
