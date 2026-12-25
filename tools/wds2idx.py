@@ -43,6 +43,8 @@ class IndexCreator:
 
     tar_block_size = 512
     index_file_version = "v1.2"
+    # the previous version of the format, which doesn't store the names of the components
+    index_file_version_no_names = "v1.1"
 
     def __init__(self, uri, idx_path, verbose=True):
         self.uri = uri
@@ -78,6 +80,12 @@ class IndexCreator:
         """Splits the webdataset into the basename and the extension"""
         dot_pos = filepath.find(".", filepath.rfind("/") + 1)
         return filepath[:dot_pos], filepath[dot_pos + 1 :]
+
+    @staticmethod
+    def _split_fields(text):
+        """Splits `text` on ASCII whitespace, the way the reader splits a line of the index"""
+        # unlike `str.split`, `bytes.split` doesn't split on the non-ASCII whitespace
+        return os.fsencode(text).split()
 
     def _get_data_tar(self):
         """Retrieves the data about the offset, name and size of each component
@@ -181,6 +189,7 @@ class IndexCreator:
         # Aggregates extensions in samples
         aggregated_data = []
         last_basename = None
+        store_names = True
 
         for offset, name, size in (
             self._get_data_tar() if which("tar") is not None else self._get_data_tarfile()
@@ -197,6 +206,9 @@ class IndexCreator:
             if not basename or basename.endswith("/"):
                 continue
 
+            if len(self._split_fields(name)) > 1 or "\n" in name:
+                store_names = False
+
             if last_basename != basename:
                 aggregated_data.append([(extension, offset, size, name)])
                 last_basename = basename
@@ -206,14 +218,30 @@ class IndexCreator:
         if not aggregated_data:
             raise ValueError("Webdataset Tar File empty")
 
+        for bundle in aggregated_data:
+            for extension, _, _, name in bundle:
+                fields = self._split_fields(extension)
+                # An index without the names has to store the extensions exactly. The reader would
+                # drop the edge spaces, and take both `a b.jpg ` and `a b.jpg` for the same `jpg`
+                if not fields or (not store_names and fields != [os.fsencode(extension)]):
+                    raise ValueError(
+                        f"The extension `{extension}` of the file `{name}` in {self.uri} is empty "
+                        "or contains whitespace, so it cannot be stored in the index file"
+                    )
+
+        version = self.index_file_version if store_names else self.index_file_version_no_names
+        num_fields = 4 if store_names else 3
+
         # Constructs the index file out of the aggregated extensions
-        self.fidx.write(f"{IndexCreator.index_file_version} {len(aggregated_data)}\n")
+        self.fidx.write(f"{version} {len(aggregated_data)}\n")
         for bundle in aggregated_data:
             if counter % report_step == 0:
                 cur_time = time.time()
                 if self.verbose:
                     print(f"time: {cur_time - pre_time:.2f} count: {counter} stage: index")
-            self.fidx.write(" ".join(map(lambda component: " ".join(map(str, component)), bundle)))
+            self.fidx.write(
+                " ".join(" ".join(map(str, component[:num_fields])) for component in bundle)
+            )
             self.fidx.write("\n")
             counter += 1
 
