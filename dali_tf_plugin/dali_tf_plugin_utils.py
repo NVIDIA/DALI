@@ -163,7 +163,7 @@ def is_conda_env():
 def get_tf_dependency_include_flags(tf_cflags):
     # Some TF wheels ship dependency headers only in Bazel's external repositories,
     # although TF's public headers include them without that repository prefix.
-    include_dirs = [flag[2:] for flag in tf_cflags.split() if flag.startswith("-I")]
+    include_dirs = [flag[2:] for flag in tf_cflags if flag.startswith("-I")]
     extra_flags = []
     for header, pattern in (
         ("utf8_validity.h", "*/third_party/utf8_range"),
@@ -172,7 +172,9 @@ def get_tf_dependency_include_flags(tf_cflags):
         if any(os.path.isfile(os.path.join(root, header)) for root in include_dirs):
             continue
         for root in include_dirs:
-            candidates = sorted(glob.glob(os.path.join(root, "external", pattern, header)))
+            candidates = sorted(
+                glob.glob(os.path.join(glob.escape(root), "external", pattern, header))
+            )
             if candidates:
                 include_dir = candidates[0][: -len(header)].rstrip(os.sep)
                 extra_flags.append("-I" + include_dir)
@@ -181,34 +183,30 @@ def get_tf_dependency_include_flags(tf_cflags):
 
 
 def get_tf_build_flags():
-    tf_cflags = ""
+    tf_cflags = []
     tf_lflags = ""
     try:
         import tensorflow as tensorflow
 
-        tf_cflags = " ".join(tensorflow.sysconfig.get_compile_flags())
+        tf_cflags = tensorflow.sysconfig.get_compile_flags()
         tf_lflags = " ".join(tensorflow.sysconfig.get_link_flags())
     except ModuleNotFoundError:
         tensorflow_path = get_module_path("tensorflow")
         if tensorflow_path != "":
-            tf_cflags = " ".join(
-                [
-                    "-I" + tensorflow_path + "/include",
-                    "-I" + tensorflow_path + "/include/external/nsync/public",
-                    "-D_GLIBCXX_USE_CXX11_ABI=0",
-                ]
-            )
+            tf_cflags = [
+                "-I" + tensorflow_path + "/include",
+                "-I" + tensorflow_path + "/include/external/nsync/public",
+                "-D_GLIBCXX_USE_CXX11_ABI=0",
+            ]
             tf_lflags = " ".join(["-L" + tensorflow_path, "-ltensorflow_framework"])
 
-    if tf_cflags == "" and tf_lflags == "":
+    if not tf_cflags and tf_lflags == "":
         raise ImportError(
             "Could not find Tensorflow. Tensorflow must be installed before installing"
             + "NVIDIA DALI TF plugin"
         )
-    extra_flags = get_tf_dependency_include_flags(tf_cflags)
-    if extra_flags:
-        tf_cflags += " " + " ".join(extra_flags)
-    return (tf_cflags, tf_lflags)
+    tf_cflags += get_tf_dependency_include_flags(tf_cflags)
+    return (" ".join(tf_cflags), tf_lflags)
 
 
 # Get compile and link flags for installed DALI

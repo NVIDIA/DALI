@@ -38,11 +38,13 @@ class TensorFlowBuildFlagsTest(unittest.TestCase):
                 get_link_flags=lambda: lflags,
             )
         )
+        expected_flags = list(cflags)
+        extra_flags = utils.get_tf_dependency_include_flags(cflags)
         with patch.dict(sys.modules, {"tensorflow": tf}):
             actual_cflags, actual_lflags = utils.get_tf_build_flags()
         self.assertEqual(actual_lflags, " ".join(lflags))
-        self.assertEqual(actual_cflags.split()[: len(cflags)], cflags)
-        return actual_cflags.split()[len(cflags) :]
+        self.assertEqual(actual_cflags, " ".join(expected_flags + extra_flags))
+        return extra_flags
 
     def touch(self, root, header):
         path = root / header
@@ -62,6 +64,23 @@ class TensorFlowBuildFlagsTest(unittest.TestCase):
                 self.touch(ml_root, "ml_dtypes/include/float8.h")
                 self.assertEqual(self.get_flags([root]), [f"-I{utf8_root}", f"-I{ml_root}"])
                 # The flags must remain unchanged if TF already advertises these roots.
+                self.assertEqual(self.get_flags([root, utf8_root, ml_root]), [])
+
+    def test_special_include_roots(self):
+        for name in (
+            "tf nightly",
+            "tf[nightly]",
+            "tf*nightly",
+            "tf?nightly",
+            "tf nightly[headers]",
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / name
+                utf8_root = root / "external/protobuf+/third_party/utf8_range"
+                ml_root = root / "external/xla++third_party_ext+ml_dtypes_py"
+                self.touch(utf8_root, "utf8_validity.h")
+                self.touch(ml_root, "ml_dtypes/include/float8.h")
+                self.assertEqual(self.get_flags([root]), [f"-I{utf8_root}", f"-I{ml_root}"])
                 self.assertEqual(self.get_flags([root, utf8_root, ml_root]), [])
 
     def test_public_headers_take_precedence(self):
