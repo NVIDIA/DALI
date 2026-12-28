@@ -45,10 +45,14 @@ void DisableCUDA(std::string_view reason) {
   if (!unavailable_reason.compare_exchange_strong(none, copy)) {
     free(copy);  // already unavailable: keep the original reason
   }
+  device_count = 0;
 }
 
 const char *CUDAUnavailableReason() {
-  if (!unavailable_reason && device_count < 0) {
+  if (device_count < 0) {
+    if (unavailable_reason) {
+      return unavailable_reason;
+    }
     int count = 0;
     if (cudaError_t err = cudaGetDeviceCount(&count); err != cudaSuccess) {
       if (err != cudaErrorInitializationError && err != cudaErrorInsufficientDriver &&
