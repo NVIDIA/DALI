@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import functools
+import os
 import nvidia.dali.backend as _backend
 from threading import local
 from typing import NoReturn, TypeAlias, Union
@@ -54,12 +56,9 @@ class Device:
     _thread_local = local()
 
     @staticmethod
+    @functools.cache
     def _default_device_type():
-        if _backend.GetCUDADeviceCount() > 0:
-            Device._default_device_type = lambda: "gpu"
-        else:
-            Device._default_device_type = lambda: "cpu"
-        return Device._default_device_type()
+        return "gpu" if _backend.GetCUDADeviceCount() > 0 else "cpu"
 
     def __init__(self, name: str, device_id: int | None = None):
         device_type, name_device_id = Device._split_device_type_and_id(name)
@@ -219,6 +218,9 @@ class Device:
 
 
 Device.CPU = Device("cpu")
+
+# CUDA may be unavailable in a forked child
+os.register_at_fork(after_in_child=Device._default_device_type.cache_clear)
 
 
 def device(obj: DeviceLike, id: int | None = None) -> Device:
