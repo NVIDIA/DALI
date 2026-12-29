@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import multiprocessing
 from typing import SupportsIndex
 import numpy as np
 from nose2.tools import cartesian_params, params
@@ -213,3 +214,23 @@ def test_rng_advance_matches(offset: int, advances: tuple[SupportsIndex, ...]):
         reference()
 
     assert [rng() for _ in range(5)] == [reference() for _ in range(5)]
+
+
+def _draw(queue):
+    queue.put(ndd.random.get_default_rng()())
+
+
+@params("fork", "spawn", "forkserver")
+def test_default_rng_subprocess(start_method: str):
+    context = multiprocessing.get_context(start_method)
+    queue = context.SimpleQueue()
+
+    ndd.random.set_seed(1234)
+    for _ in range(2):
+        process = context.Process(target=_draw, args=(queue,))  # type: ignore
+        process.start()
+        process.join()
+        assert process.exitcode == 0
+
+    _draw(queue)
+    assert len({queue.get() for _ in range(3)}) == 3
