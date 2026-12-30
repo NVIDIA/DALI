@@ -110,7 +110,8 @@ class DLL_PUBLIC CocoLoader : public FileLabelLoaderBase<true> {
         "Either ``annotations_file`` or ``preprocessed_annotations`` must be provided");
     if (has_preprocessed_annotations_) {
       for (const char* arg_name : {"annotations_file", "skip_empty", "ratio", "ltrb", "images",
-                                   "size_threshold", "dump_meta_files", "dump_meta_files_path"}) {
+                                   "size_threshold", "include_iscrowd", "avoid_class_remapping",
+                                   "dump_meta_files", "dump_meta_files_path"}) {
         if (spec.HasArgument(arg_name))
           DALI_FAIL(make_string("When reading data from preprocessed annotation files, \"",
                                 arg_name, "\" is not supported."));
