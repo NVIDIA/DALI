@@ -16,15 +16,18 @@
 #include <memory>
 #include "dali/pipeline/data/buffer.h"
 #include "dali/pipeline/data/backend.h"
+#include "dali/core/cuda_availability.h"
 #include "dali/core/mm/memory.h"
 
 namespace dali {
 
 DLL_PUBLIC AccessOrder get_deletion_order(const std::shared_ptr<void> &ptr) {
-  if (auto *del = std::get_deleter<mm::AsyncDeleter>(ptr))
+  auto *del = std::get_deleter<mm::AsyncDeleter>(ptr);
+  if (del && !CUDAUnavailableReason()) {
     return AccessOrder(del->release_on_stream);
-  else
+  } else {
     return {};
+  }
 }
 
 DLL_PUBLIC bool set_deletion_order(const std::shared_ptr<void> &ptr, AccessOrder order) {

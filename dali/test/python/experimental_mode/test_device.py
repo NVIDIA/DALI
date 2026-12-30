@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gc
 import multiprocessing
 
 import numpy as np
@@ -143,6 +144,25 @@ def test_cpu_ops_in_fork_of_gpu_process():
     process.start()
     process.join()
     assert process.exitcode == 0
+
+
+def test_release_gpu_memory_in_fork():
+    if _backend.GetCUDADeviceCount() == 0:
+        raise SkipTest("At least 1 device needed for the test")
+
+    batch = ndd.batch([[1.0], [2.0]], device="gpu").evaluate()
+    samples = batch.tensors  # shared buffers are released through a different path
+
+    def child():
+        nonlocal batch, samples
+        del batch, samples
+        gc.collect()
+
+    process = multiprocessing.get_context("fork").Process(target=child)
+    process.start()
+    process.join()
+    assert process.exitcode == 0
+    np.testing.assert_array_equal(ndd.as_tensor(samples[1], device="cpu"), [2.0])
 
 
 def _run_with_cuda_disabled():

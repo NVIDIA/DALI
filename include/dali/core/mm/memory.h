@@ -19,6 +19,7 @@
 #include <utility>
 #include "dali/core/mm/default_resources.h"
 #include "dali/core/access_order.h"
+#include "dali/core/cuda_availability.h"
 
 namespace dali {
 namespace mm {
@@ -57,7 +58,9 @@ struct AsyncDeleter {
   void (*free)(void *resource, void *memory, size_t size, size_t alignment, cudaStream_t stream);
 
   void operator()(void *memory) const {
-    if (memory) free(resource, memory, size, alignment, release_on_stream);
+    if (memory && !CUDAUnavailableReason()) {
+      free(resource, memory, size, alignment, release_on_stream);
+    }
   }
 };
 
