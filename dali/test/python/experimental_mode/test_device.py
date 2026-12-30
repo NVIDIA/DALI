@@ -14,6 +14,7 @@
 
 import gc
 import multiprocessing
+import os
 
 import numpy as np
 import nvidia.dali.experimental.dynamic as ndd
@@ -165,6 +166,26 @@ def test_release_gpu_memory_in_fork():
     process.join()
     assert process.exitcode == 0
     np.testing.assert_array_equal(ndd.as_tensor(samples[1], device="cpu"), [2.0])
+
+
+def _exit_in_fork():
+    ndd.tensor([1.0], device="gpu").evaluate()
+    pid = os.fork()  # multiprocessing would skip the cleanup at exit in the forked process
+    if pid != 0:
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+
+
+def test_exit_in_fork():
+    if _backend.GetCUDADeviceCount() == 0:
+        raise SkipTest("At least 1 device needed for the test")
+    if os.environ.get("DALI_ENABLE_SANITIZERS"):
+        raise SkipTest("Forked processes can confuse LeakSanitizer")
+
+    process = multiprocessing.get_context("spawn").Process(target=_exit_in_fork)
+    process.start()
+    process.join()
+    assert process.exitcode == 0
 
 
 def _run_with_cuda_disabled():
