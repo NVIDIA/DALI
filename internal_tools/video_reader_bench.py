@@ -284,7 +284,7 @@ def run(args):
         if args.only in group and (args.hash or not cfg.get("hash_only"))
     ]
     if not todo:
-        sys.exit(f"No video reader configurations match --only {args.only!r}")
+        sys.exit(f"No video reader configurations match --only {args.only!r}.")
     for _, cfg in todo:  # once here, not as a failure of every child process
         find_files(cfg, args.dali_extra)
     out = {}
