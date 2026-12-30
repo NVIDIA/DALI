@@ -16,6 +16,7 @@
 #include <mutex>
 #include <utility>
 #include "dali/core/cuda_stream_pool.h"
+#include "dali/core/cuda_availability.h"
 #include "dali/core/cuda_error.h"
 
 namespace dali {
@@ -96,6 +97,10 @@ CUDAStream CUDAStreamPool::GetFromPool(int device_id) {
 void CUDAStreamPool::Put(CUDAStream &&stream, int device_id) {
   if (!stream)
     throw std::invalid_argument("Cannot put a null stream in the pool.");
+  if (CUDAUnavailableReason()) {
+    (void)stream.release();
+    return;
+  }
   if (device_id < 0) {
     try {
       device_id = stream.GetDevice();
