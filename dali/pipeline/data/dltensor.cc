@@ -67,10 +67,10 @@ class DLTensorGraveyard {
     static auto inst = []() {
       int ndev = 0;
       CUDA_CALL(cudaGetDeviceCount(&ndev));
-      auto deleter = [pid = getpid()](DLTensorGraveyard *ptr) {
+      auto del = [pid = getpid()](DLTensorGraveyard *ptr) {
         if (pid == getpid()) delete[] ptr;
       };
-      std::unique_ptr<DLTensorGraveyard[], decltype(deleter)> ret(new DLTensorGraveyard[ndev], deleter);
+      std::unique_ptr<DLTensorGraveyard[], decltype(del)> ret(new DLTensorGraveyard[ndev], del);
       for (int i = 0; i < ndev; i++)
         ret[i].device_id_ = i;
       return ret;
