@@ -18,7 +18,8 @@ void Dummy<::dali::CPUBackend>::RunImpl(::dali::Workspace &ws) {
               std::nullopt,
               input.raw_tensor(sample_id),
               std::nullopt,
-              in_shape.tensor_size(sample_id), 0);
+              in_shape.tensor_size(sample_id),
+              ::dali::AccessOrder::host());
         },
         in_shape.tensor_size(sample_id));
   }

@@ -29,6 +29,7 @@
 #include <typeinfo>
 #include <unordered_map>
 #include <vector>
+#include "dali/core/access_order.h"
 #include "dali/core/dali_data_type.h"
 #include "dali/core/util.h"
 #include "dali/core/common.h"
@@ -167,7 +168,8 @@ class DLL_PUBLIC TypeInfo {
    * @param src source pointer
    * @param src_device_id the optional device id of the source buffer
    * @param n number of elements to copy
-   * @param stream CUDA stream used to perform copy. Only relevant when copying from/to GPUBackend
+   * @param order the order (CUDA stream or host) in which the copy is performed. Only relevant
+   *        when copying from/to GPUBackend; host order synchronizes before returning
    * @param use_copy_kernel If true, a copy kernel will be used instead of cudaMemcpyAsync when applicable
    *        (only relevant for device and host pinned memory)
    *
@@ -177,7 +179,7 @@ class DLL_PUBLIC TypeInfo {
   template <typename DstBackend, typename SrcBackend>
   DLL_PUBLIC void Copy(void *dst, std::optional<int> dst_device_id,
                        const void *src, std::optional<int> src_device_id,
-                       Index n, cudaStream_t stream,
+                       Index n, AccessOrder order,
                        bool use_copy_kernel = false) const;
 
   /**
@@ -188,7 +190,8 @@ class DLL_PUBLIC TypeInfo {
    * @param src_device_id the optional device id of the source buffers
    * @param sizes number of elements for each of the pointers specified in srcs
    * @param n number of copies to process
-   * @param stream CUDA stream used to perform copy. Only relevant when copying from/to GPUBackend
+   * @param order the order (CUDA stream or host) in which the copy is performed. Only relevant
+   *        when copying from/to GPUBackend; host order synchronizes before returning
    * @param use_copy_kernel If true, a copy kernel will be used instead of cudaMemcpyAsync when applicable
    *        (only relevant for device and host pinned memory)
    *
@@ -199,7 +202,7 @@ class DLL_PUBLIC TypeInfo {
   DLL_PUBLIC void Copy(void **dsts, std::optional<int> dst_device_id,
                        const void **srcs, std::optional<int> src_device_id,
                        const Index *sizes, int n,
-                       cudaStream_t stream, bool use_copy_kernel = false) const;
+                       AccessOrder order, bool use_copy_kernel = false) const;
 
   /**
    * @brief Copies from SrcBackend scattered locations to a contiguous DstBackend buffer
@@ -209,14 +212,15 @@ class DLL_PUBLIC TypeInfo {
    * @param src_device_id the optional device id of the source buffers
    * @param sizes number of elements for each of the pointers specified in srcs
    * @param n number of copies to process
-   * @param stream CUDA stream used to perform copy. Only relevant when copying from/to GPUBackend
+   * @param order the order (CUDA stream or host) in which the copy is performed. Only relevant
+   *        when copying from/to GPUBackend; host order synchronizes before returning
    * @param use_copy_kernel If true, a copy kernel will be used instead of cudaMemcpyAsync when applicable
    *        (only relevant for device and host pinned memory)
    */
   template <typename DstBackend, typename SrcBackend>
   DLL_PUBLIC void Copy(void *dst, std::optional<int> dst_device_id,
                        const void **srcs, std::optional<int> src_device_id,
-                       const Index *sizes, int n, cudaStream_t stream,
+                       const Index *sizes, int n, AccessOrder order,
                        bool use_copy_kernel = false) const;
 
   /**
@@ -227,7 +231,8 @@ class DLL_PUBLIC TypeInfo {
    * @param src_device_id the optional device id of the source buffer
    * @param sizes number of elements for each of the pointers specified in dsts
    * @param n number of copies to process
-   * @param stream CUDA stream used to perform copy. Only relevant when copying from/to GPUBackend
+   * @param order the order (CUDA stream or host) in which the copy is performed. Only relevant
+   *        when copying from/to GPUBackend; host order synchronizes before returning
    * @param use_copy_kernel If true, a copy kernel will be used instead of cudaMemcpyAsync when applicable
    *        (only relevant for device and host pinned memory)
    */
@@ -235,7 +240,7 @@ class DLL_PUBLIC TypeInfo {
   DLL_PUBLIC void Copy(void **dsts, std::optional<int> dst_device_id,
                        const void *src, std::optional<int> src_device_id,
                        const Index *sizes, int n,
-                       cudaStream_t stream, bool use_copy_kernel = false) const;
+                       AccessOrder order, bool use_copy_kernel = false) const;
 
   DLL_PUBLIC inline DALIDataType id() const {
     return id_;
