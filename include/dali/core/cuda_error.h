@@ -139,6 +139,7 @@ template <>
 inline void cudaResultDestructorCheck<cudaError_t>(cudaError_t status) {
   switch (status) {
   case cudaErrorCudartUnloading:
+  case cudaErrorInitializationError:  // in a forked process, the resource belongs to the parent
     return;
   default:
     cudaResultCheck(status);
@@ -149,6 +150,7 @@ template <>
 inline void cudaResultDestructorCheck<CUresult>(CUresult status) {
   switch (status) {
   case CUDA_ERROR_DEINITIALIZED:
+  case CUDA_ERROR_NOT_INITIALIZED:  // in a forked process, the resource belongs to the parent
     return;
   default:
     cudaResultCheck(status);
