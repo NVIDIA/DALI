@@ -22,5 +22,8 @@ COPY cmake ./cmake
 COPY include ./include
 COPY dali_tf_plugin ./dali_tf_plugin
 COPY tools ./tools
+# The builder image may be prebuilt from a different revision - make sure that the list of TensorFlow
+# versions and their dependencies matches the sources.
+COPY qa/setup_packages.py ./qa/setup_packages.py
 
 WORKDIR /opt/dali/dali_tf_plugin
