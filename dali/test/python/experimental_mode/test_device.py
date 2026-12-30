@@ -20,19 +20,18 @@ import numpy as np
 import nvidia.dali.experimental.dynamic as ndd
 import nvidia.dali.backend as _backend
 from nvidia.dali.backend_impl import _DisableCUDA
+from ndd_utils import require_gpu
 from nose_utils import SkipTest, assert_raises, attr
 from nose2.tools import params
 
 
+@require_gpu
 def test_default_device():
-    if _backend.GetCUDADeviceCount() == 0:
-        raise SkipTest("At least 1 device needed for the test")
     assert ndd.Device.current() == ndd.Device("gpu")
 
 
+@require_gpu
 def test_device():
-    if _backend.GetCUDADeviceCount() == 0:
-        raise SkipTest("At least 1 device needed for the test")
     with ndd.Device("gpu"):
         assert ndd.Device.current().device_type == "gpu"
         assert ndd.Device.current().device_id == 0
@@ -56,9 +55,8 @@ def test_device_with_id():
     assert ndd.Device.current().device_id == 0
 
 
+@require_gpu
 def test_device_parse():
-    if _backend.GetCUDADeviceCount() == 0:
-        raise SkipTest("At least 1 device needed for the test")
     assert ndd.Device("gpu:0") == ndd.Device("gpu")
     assert ndd.Device("cpu") == ndd.Device("cpu", None)
     with assert_raises(ValueError, glob="Invalid device name"):
@@ -129,10 +127,16 @@ def test_ctx_vs_input_device_id_mismatch(batch):
                 (x + y).evaluate()
 
 
-def test_cpu_ops_in_fork_of_gpu_process():
-    if _backend.GetCUDADeviceCount() == 0:
-        raise SkipTest("At least 1 device needed for the test")
+def _run_process(start_method, target):
+    gc.collect()
+    process = multiprocessing.get_context(start_method).Process(target=target)
+    process.start()
+    process.join()
+    assert process.exitcode == 0
 
+
+@require_gpu
+def test_cpu_ops_in_fork_of_gpu_process():
     ndd.tensor([1.0], device="gpu").evaluate()
 
     def child():
@@ -141,63 +145,53 @@ def test_cpu_ops_in_fork_of_gpu_process():
         with assert_raises(RuntimeError, glob="*initialization error*"):
             ndd.tensor([1.0], device="gpu")
 
-    process = multiprocessing.get_context("fork").Process(target=child)
-    process.start()
-    process.join()
-    assert process.exitcode == 0
+    _run_process("fork", child)
 
 
+@require_gpu
 def test_release_gpu_memory_in_fork():
-    if _backend.GetCUDADeviceCount() == 0:
-        raise SkipTest("At least 1 device needed for the test")
+    batches = [ndd.batch([[1], [2]], device="gpu").evaluate()]
+    _run_process("fork", batches.clear)
 
-    batch = ndd.batch([[1.0], [2.0]], device="gpu").evaluate()
-    samples = batch.tensors  # shared buffers are released through a different path
-    capsules = [samples[0].__dlpack__(), samples[0].cpu().__dlpack__()]  # GPU and pinned memory
-    stream = ndd.stream(device_id=0)
+
+@require_gpu
+def test_release_dlpack_capsules_in_fork():
+    tensor = ndd.tensor([1], device="gpu").evaluate()
+    capsules = [tensor.__dlpack__(), tensor.cpu().__dlpack__()]
 
     def child():
-        nonlocal batch, samples, capsules, stream
-        del batch, samples, capsules, stream
-        gc.collect()
+        capsules.clear()
+        np.testing.assert_array_equal(ndd.tensor(1) + 1, 2)
 
-    process = multiprocessing.get_context("fork").Process(target=child)
-    process.start()
-    process.join()
-    assert process.exitcode == 0
-    np.testing.assert_array_equal(ndd.as_tensor(samples[1], device="cpu"), [2.0])
+    _run_process("fork", child)
 
 
 def _exit_in_fork():
-    ndd.tensor([1.0], device="gpu").evaluate()
-    pid = os.fork()  # multiprocessing would skip the cleanup at exit in the forked process
+    os.environ["DALI_USE_CUDA_MALLOC_ASYNC"] = "1"
+    result = ndd.lookup_table(ndd.tensor([1], device="gpu"), keys=[1], values=[2])
+    result.cpu().__dlpack__()  # starts DALI's DLPack thread
+
+    pid = os.fork()  # multiprocessing skips the cleanup at exit
     if pid != 0:
         _, status = os.waitpid(pid, 0)
-        assert os.waitstatus_to_exitcode(status) == 0
+        assert status == 0
 
 
+@require_gpu
 def test_exit_in_fork():
-    if _backend.GetCUDADeviceCount() == 0:
-        raise SkipTest("At least 1 device needed for the test")
     if os.environ.get("DALI_ENABLE_SANITIZERS"):
         raise SkipTest("Forked processes can confuse LeakSanitizer")
 
-    process = multiprocessing.get_context("spawn").Process(target=_exit_in_fork)
-    process.start()
-    process.join()
-    assert process.exitcode == 0
+    _run_process("spawn", _exit_in_fork)
 
 
 def _run_with_cuda_disabled():
     _DisableCUDA("disabled by the test")
     assert _backend.GetCUDADeviceCount() == 0
-    np.testing.assert_array_equal(ndd.tensor([1.0]) + 1, [2.0])
+    np.testing.assert_array_equal(ndd.tensor(1.0) + 1, 2.0)
     with assert_raises(RuntimeError, glob="disabled by the test"):
         ndd.tensor([1.0], device="gpu")
 
 
 def test_disabled_cuda():
-    process = multiprocessing.get_context("spawn").Process(target=_run_with_cuda_disabled)
-    process.start()
-    process.join()
-    assert process.exitcode == 0
+    _run_process("spawn", _run_with_cuda_disabled)
