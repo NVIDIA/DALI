@@ -152,10 +152,12 @@ def test_release_gpu_memory_in_fork():
 
     batch = ndd.batch([[1.0], [2.0]], device="gpu").evaluate()
     samples = batch.tensors  # shared buffers are released through a different path
+    capsules = [samples[0].__dlpack__(), samples[0].cpu().__dlpack__()]  # GPU and pinned memory
+    stream = ndd.stream(device_id=0)
 
     def child():
-        nonlocal batch, samples
-        del batch, samples
+        nonlocal batch, samples, capsules, stream
+        del batch, samples, capsules, stream
         gc.collect()
 
     process = multiprocessing.get_context("fork").Process(target=child)

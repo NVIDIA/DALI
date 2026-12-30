@@ -25,6 +25,7 @@
 #include <vector>
 #include "third_party/dlpack/include/dlpack/dlpack.h"
 
+#include "dali/core/cuda_availability.h"
 #include "dali/pipeline/data/sample_view.h"
 #include "dali/pipeline/data/tensor_list.h"
 
@@ -169,6 +170,9 @@ struct DLTensorResource {
 
 template <>
 inline DLTensorResource<SharedTensorPayload>::~DLTensorResource() {
+  if (dlm_tensor.dl_tensor.device.device_type == kDLCPU || CUDAUnavailableReason()) {
+    return;
+  }
   if (dlm_tensor.dl_tensor.device.device_type == kDLCUDAHost ||
       dlm_tensor.dl_tensor.device.device_type == kDLCUDAManaged) {
     int current_dev = 0;
