@@ -1,6 +1,13 @@
 #!/usr/bin/env python
-import sys
+import shutil
 import struct
+import sys
+import tempfile
+
+# Each record has a little-endian length, a length CRC, the payload and a payload CRC.
+HEADER = struct.Struct("<Q4x")
+CRC_SIZE = 4
+CHUNK_SIZE = 1024 * 1024
 
 if len(sys.argv) < 3:
     print("Usage: tfrecord2idx <tfrecord filename> <index filename>")
@@ -8,31 +15,35 @@ if len(sys.argv) < 3:
 
 try:
     import tensorflow as tf
-    import tensorflow_io as tfio  # noqa:F401
-    f = tf.io.gfile.GFile(sys.argv[1], 'rb')
-    idx = tf.io.gfile.GFile(sys.argv[2], 'w')
+    import tensorflow_io as tfio  # noqa: F401
+
+    open_file = tf.io.gfile.GFile
 except ImportError:
-    f = open(sys.argv[1], 'rb')
-    idx = open(sys.argv[2], 'w')
+    open_file = open
 
-while True:
-    current = f.tell()
-    try:
-        # length
-        byte_len = f.read(8)
-        if len(byte_len) == 0:
+# Stage the index until every record is complete. Large indexes spill to disk.
+with open_file(sys.argv[1], "rb") as f, tempfile.SpooledTemporaryFile(
+    mode="w+", max_size=CHUNK_SIZE
+) as idx:
+    while True:
+        current = f.tell()
+        header = f.read(HEADER.size)
+        if not header:
             break
-        # crc
-        f.read(4)
-        proto_len = struct.unpack('q', byte_len)[0]
-        # proto
-        f.read(proto_len)
-        # crc
-        f.read(4)
-        idx.write(str(current) + ' ' + str(f.tell() - current) + '\n')
-    except Exception:
-        print("Not a valid TFRecord file")
-        break
+        if len(header) != HEADER.size:
+            sys.exit(f"Truncated TFRecord header at offset {current}")
 
-f.close()
-idx.close()
+        (payload_size,) = HEADER.unpack(header)
+        remaining = payload_size + CRC_SIZE
+        # Read in chunks so that a large record need not fit in memory.
+        while remaining:
+            chunk = f.read(min(remaining, CHUNK_SIZE))
+            if not chunk:
+                sys.exit(f"Truncated TFRecord payload or checksum at offset {current}")
+            remaining -= len(chunk)
+
+        idx.write(f"{current} {f.tell() - current}\n")
+
+    idx.seek(0)
+    with open_file(sys.argv[2], "w") as output:
+        shutil.copyfileobj(idx, output)
