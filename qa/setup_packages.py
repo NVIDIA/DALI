@@ -574,6 +574,12 @@ all_packages = [
         "tensorflow-gpu",
         {
             "120": [
+                # TensorFlow (up to at least 2.22.1) fails to import with NumPy 2.6, where
+                # np.issubdtype is a builtin that does not accept new attributes.
+                # The constraint is needed as well, because the tests install packages one by one
+                # and a later one may otherwise upgrade NumPy.
+                # Use "<" in the NumPy specifier: build_in_custom_op_docker.sh takes the TensorFlow
+                # version from the last "=X.Y" in the install string.
                 PckgVer(
                     "2.20.0",
                     python_min_ver="3.9",
@@ -582,7 +588,9 @@ all_packages = [
                     dependencies=[
                         "urllib3<2.0",
                         "tf_keras==2.20",
+                        "numpy<2.6",
                     ],
+                    constraints=["numpy<2.6"],
                     python_free_threaded=False,
                 ),
                 PckgVer(
@@ -593,7 +601,9 @@ all_packages = [
                     dependencies=[
                         "urllib3<2.0",
                         "tf_keras==2.21",
+                        "numpy<2.6",
                     ],
+                    constraints=["numpy<2.6"],
                     python_free_threaded=False,
                 ),
                 PckgVer(
@@ -604,7 +614,9 @@ all_packages = [
                     dependencies=[
                         "urllib3<2.0",
                         "tf_keras==2.22",
+                        "numpy<2.6",
                     ],
+                    constraints=["numpy<2.6"],
                     python_free_threaded=False,
                 ),
             ],
