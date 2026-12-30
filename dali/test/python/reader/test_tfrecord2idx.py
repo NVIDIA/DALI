@@ -45,12 +45,13 @@ def test_tfrecord2idx_complete_records():
     assert index == "0 16\n16 32\n"
 
 
-@params(4, 10, 18, 30)
-def test_tfrecord2idx_truncated_record(size):
+@params((4, 12, 4), (10, 12, 10), (18, 20, 6), (30, 20, 18))
+def test_tfrecord2idx_truncated_record(size, expected, actual):
     # Stop inside the length, its checksum, the payload or the final checksum.
     result, index = _run_tfrecord2idx(_EMPTY + _SAMPLE[:size])
     assert result.returncode != 0
     assert "offset 16" in result.stderr
+    assert f"Expected {expected} bytes, got {actual}." in result.stderr
     assert index is None
 
 

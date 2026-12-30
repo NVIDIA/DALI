@@ -31,15 +31,22 @@ with open_file(sys.argv[1], "rb") as f, tempfile.SpooledTemporaryFile(
         if not header:
             break
         if len(header) != HEADER.size:
-            sys.exit(f"Truncated TFRecord header at offset {current}")
+            sys.exit(
+                f"Truncated TFRecord header at offset {current}. "
+                f"Expected {HEADER.size} bytes, got {len(header)}."
+            )
 
         (payload_size,) = HEADER.unpack(header)
-        remaining = payload_size + CRC_SIZE
+        body_size = payload_size + CRC_SIZE
+        remaining = body_size
         # Read in chunks so that a large record need not fit in memory.
         while remaining:
             chunk = f.read(min(remaining, CHUNK_SIZE))
             if not chunk:
-                sys.exit(f"Truncated TFRecord payload or checksum at offset {current}")
+                sys.exit(
+                    f"Truncated TFRecord payload or checksum at offset {current}. "
+                    f"Expected {body_size} bytes, got {body_size - remaining}."
+                )
             remaining -= len(chunk)
 
         idx.write(f"{current} {f.tell() - current}\n")
