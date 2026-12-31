@@ -151,12 +151,12 @@ def coco_rle_masks_pipe(directory, preprocessed=False, remap_classes=True, ratio
         }
     )
     if not preprocessed:
-        # `ratio` is baked into saved annotations, so it must not be set when loading them.
+        # These are baked into saved annotations, so they must not be set when loading them.
         annotation_args["ratio"] = ratio
+        annotation_args["avoid_class_remapping"] = not remap_classes
     _, _, _, masks = fn.readers.coco(
         file_root=directory,
         pixelwise_masks=True,
-        avoid_class_remapping=not remap_classes,
         **annotation_args,
     )
     return masks
@@ -657,6 +657,21 @@ def test_coco_invalid_preprocessed_annotations(filename, update, message):
             f.write(data)
         pipe = coco_rle_masks_pipe(directory, preprocessed=True)
         assert_raises(ValueError, pipe.run, glob=f"*{message}*")
+
+
+@params(("include_iscrowd", False), ("avoid_class_remapping", True))
+def test_coco_preprocessed_annotations_unsupported_args(name, value):
+    @pipeline_def(batch_size=1, num_threads=1, device_id=None)
+    def pipe(directory):
+        _, _, labels = fn.readers.coco(
+            file_root=directory, preprocessed_annotations=directory, **{name: value}
+        )
+        return labels
+
+    with tempfile.TemporaryDirectory() as directory:
+        write_coco_rle_annotations(directory, [{"size": [2, 2], "counts": [0, 4]}])
+        coco_rle_masks_pipe(directory).run()  # saves the preprocessed annotations
+        assert_raises(RuntimeError, pipe(directory).run, glob=f'*"{name}" is not supported.*')
 
 
 @params([], [1, 2, 3], [1, 2, 3, 4, 5])
