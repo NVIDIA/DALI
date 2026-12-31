@@ -18,6 +18,7 @@
 #include <cuda_runtime_api.h>
 #include <stdint.h>
 #include "dali/core/api_helper.h"
+#include "dali/core/span.h"
 
 namespace dali {
 
@@ -32,6 +33,37 @@ enum VideoColorSpaceConversionType {
     // ITU-R BT.709 matrix, full range
     VIDEO_COLOR_SPACE_CONVERSION_TYPE_YUV_TO_RGB_BT709_FULL_RANGE,
 };
+
+/**
+ * @brief An NV12 frame to convert, and where to: its planes are found by the caller (on the host).
+ *
+ * The luma plane has a byte per pixel, and the chroma plane the interleaved Cb and Cr of 2x2
+ * pixels, ceil(height / 2) rows of ceil(width / 2) pairs. Both planes have rows `pitch` bytes apart.
+ */
+template <typename Out>
+struct NV12Frame {
+  Out *out;               ///< height x width x 3 values, with rows `out_pitch` values apart
+  const uint8_t *luma;    ///< the top-left pixel of the luma plane
+  const uint8_t *chroma;  ///< the top-left pixel of the chroma plane
+  int pitch;              ///< the distance between the rows of both planes, in bytes
+};
+
+/**
+ * @brief Converts `height` x `width` pixels of each of `frames`.
+ *
+ * The frames are converted with as few kernel launches as possible (one for up to 32 frames), so
+ * that the launches of a frame each do not cost more than the conversion itself, for small frames.
+ * The outputs of the frames must not overlap.
+ */
+DLL_PUBLIC void ConvertVideoColorSpace(span<const NV12Frame<uint8_t>> frames, int out_pitch,
+                                       int height, int width,
+                                       VideoColorSpaceConversionType conversion_type,
+                                       bool normalized_range, cudaStream_t stream);
+
+DLL_PUBLIC void ConvertVideoColorSpace(span<const NV12Frame<float>> frames, int out_pitch,
+                                       int height, int width,
+                                       VideoColorSpaceConversionType conversion_type,
+                                       bool normalized_range, cudaStream_t stream);
 
 /**
  * Converts `height` x `width` pixels of an NV12 surface, from its top-left corner. The chroma plane

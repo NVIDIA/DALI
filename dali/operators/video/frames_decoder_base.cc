@@ -1195,6 +1195,8 @@ void FramesDecoderBase::DecodeFramesImpl(uint8_t *data,
   }
   FramesToReadScope frames_to_read(*this);
   int num_read = 0;
+  // The frames are written once they are all read: the GPU decoder converts them in batches
+  DeferredFramesScope deferred_frames(*this);
 
   uint8_t *last_out_frame_start = nullptr;
   for (auto &[frame_id, i] : frame_ids) {
@@ -1215,6 +1217,7 @@ void FramesDecoderBase::DecodeFramesImpl(uint8_t *data,
       CopyFrame(out_frame_start, last_out_frame_start);
     }
   }
+  deferred_frames.Finish();
 
   if (!out_timestamps.empty()) {
     LOG_LINE << "Computing timestamps for " << out_timestamps.size() << " frames" << std::endl;

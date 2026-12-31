@@ -1,4 +1,4 @@
-// Copyright (c) 2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2022, 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -317,6 +317,9 @@ void VideoInput<Backend, FramesDecoderImpl>::VideoInputRunImpl(Workspace &ws) {
   auto stream = ws.has_stream() ? ws.stream() : 0;
   int64_t frame_size = frames_decoder.FrameSize();
   bool input_sample_depleted = false;
+  // The frames of all the samples are written once they are read: the GPU decoder converts them in
+  // batches
+  FramesDecoderBase::DeferredFramesScope deferred_frames(frames_decoder);
   for (int64_t s = 0; s < output.num_samples(); s++) {
     uint8_t *output_data = output.template mutable_tensor<uint8_t>(s);
     int64_t f = 0;
@@ -337,6 +340,7 @@ void VideoInput<Backend, FramesDecoderImpl>::VideoInputRunImpl(Workspace &ws) {
       }
     }
   }
+  deferred_frames.Finish();
 
   // If true, this operator can be run again, after this Run.
   bool will_return_next = true;

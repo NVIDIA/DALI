@@ -383,10 +383,59 @@ class DLL_PUBLIC FramesDecoderBase {
   /**
    * @brief Reads next frame of the video.
    *
+   * Within a DeferredFramesScope, the data of the frame may be written later (see there).
+   *
    * @param data Output buffer to copy data to. If nullptr, the frame will be effectively skipped.
    * @return Boolean indicating whether the frame was read or not. False means no more frames in the decoder.
    */
   virtual bool ReadNextFrame(uint8_t *data) = 0;
+
+  /**
+   * @brief Lets the decoder finish the frames that it reads later, all at once, for the lifetime
+   *        of the object: the GPU decoder converts their pictures to RGB in batches then (see
+   *        FramesDecoderGpu::ConversionBatchSize), instead of one by one.
+   *
+   * ReadNextFrame (also through SeekFrame and DecodeFrames) may then return before the data of a
+   * frame is written, or queued on the decoder's stream, and the output buffers passed to it must
+   * stay valid until Finish(). The frames read are written by Finish(), which the owner of the
+   * outermost scope calls once it has read them, as DecodeFrames does. A scope created while
+   * another one is alive leaves the frames to the outer one. If the outermost scope ends without
+   * Finish() (e.g. when ReadNextFrame throws), the frames not written yet are dropped: their
+   * output buffers are left as they are.
+   *
+   * The decoder's own operations on the frames read (e.g. CopyFrame, a frame read from the
+   * buffer of the decoder) are done after them, as without the scope.
+   */
+  class DeferredFramesScope {
+   public:
+    explicit DeferredFramesScope(FramesDecoderBase &decoder)
+    : decoder_(decoder), outermost_(!decoder.defer_frames_) {
+      decoder_.defer_frames_ = true;
+    }
+
+    ~DeferredFramesScope() {
+      if (outermost_) {
+        decoder_.defer_frames_ = false;
+        decoder_.DropUnfinishedFrames();  // nothing after Finish()
+      }
+    }
+
+    DeferredFramesScope(const DeferredFramesScope &) = delete;
+    DeferredFramesScope &operator=(const DeferredFramesScope &) = delete;
+
+    /**
+     * @brief Writes the frames read so far: their data is then queued on the decoder's stream, as
+     *        it is when ReadNextFrame returns without the scope. Nothing in an inner scope.
+     */
+    void Finish() {
+      if (outermost_)
+        decoder_.FinishFrames();
+    }
+
+   private:
+    FramesDecoderBase &decoder_;
+    bool outermost_;
+  };
 
   /**
    * @brief Seeks to the frame given by id. Next call to ReadNextFrame will return this frame
@@ -664,6 +713,22 @@ class DLL_PUBLIC FramesDecoderBase {
    * @brief Select a stream to decode. If stream_id is -1, the video stream will be selected automatically.
    */
   virtual bool SelectVideoStream(int stream_id = -1);
+
+  /**
+   * @brief Writes the frames that ReadNextFrame left to write later, in a DeferredFramesScope
+   *        (defer_frames_). Nothing for a decoder that writes each frame as it reads it.
+   */
+  virtual void FinishFrames() {}
+
+  /**
+   * @brief Drops the frames that ReadNextFrame left to write later, in a DeferredFramesScope that
+   *        ends without DeferredFramesScope::Finish(): their output buffers may be gone. What the
+   *        decoder keeps in its own buffers for later reads is still written.
+   */
+  virtual void DropUnfinishedFrames() noexcept {}
+
+  /// Whether ReadNextFrame may leave the data of a frame to be written later (DeferredFramesScope)
+  bool defer_frames_ = false;
 
   /**
    * @brief Whether the timestamps of the selected stream follow the order of its packets, which is
