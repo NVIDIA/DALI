@@ -86,7 +86,13 @@ class DLL_PUBLIC FramesDecoderCpu : public FramesDecoderBase {
   void CopyToOutput(uint8_t *data);
   bool ReadRegularFrame(uint8_t *data);
   bool ReadFlushFrame(uint8_t *data);
+  // Keeps a reference to the frame just decoded (frame_) in last_frame_
+  void KeepAsLastFrame();
+  // Returns the next frame as a repeat of last_frame_ (false if there is none)
+  bool RepeatLastFrame(uint8_t *data);
   bool flush_state_ = false;
+  /// A reference to the last decoded frame (see RepeatLastFrame)
+  AVUniquePtr<AVFrame> last_frame_;
 
   const AVCodec *codec_ = nullptr;
   std::unique_ptr<SwsContext, decltype(&sws_freeContext)> sws_ctx_{

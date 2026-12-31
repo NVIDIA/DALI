@@ -199,7 +199,9 @@ apart or starting playback from a frame deep into the video.
   Without an index, the decoder cannot seek to the keyframe before the requested frame, so it
   decodes every frame from the start of the file up to it. It also returns the frames that an
   MP4 edit list hides (for example, the lead-in of a clip cut without re-encoding), so the frame
-  indices differ from those of an indexed decoder and of the video reader.)code",
+  indices differ from those of an indexed decoder and of the video reader. The number of frames
+  comes from the container header; the frames past the last decoded picture (for example, in a
+  truncated file) repeat it.)code",
                     true)
     .OutputNDim(0, 4)
     .OutputDType(0, DALI_UINT8)

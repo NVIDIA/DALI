@@ -19,6 +19,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 #include "dali/core/error_handling.h"
 #include "dali/core/util.h"
@@ -54,6 +55,9 @@ void FramesDecoderCpu::Flush() {
     while (ReadFlushFrame(nullptr)) {}
     flush_state_ = false;
   }
+  // the frames decoded before do not belong to the position that the decoding goes on from
+  if (last_frame_)
+    av_frame_unref(last_frame_);
 }
 
 bool FramesDecoderCpu::ReadNextFrame(uint8_t *data) {
@@ -72,7 +76,41 @@ bool FramesDecoderCpu::ReadNextFrame(uint8_t *data) {
       return true;
     }
   }
-  return ReadFlushFrame(data);
+  if (ReadFlushFrame(data)) {
+    return true;
+  }
+  return RepeatLastFrame(data);
+}
+
+void FramesDecoderCpu::KeepAsLastFrame() {
+  av_frame_unref(last_frame_);
+  int ret = av_frame_ref(last_frame_, frame_);
+  DALI_ENFORCE(ret >= 0, make_string("Could not reference the decoded frame: ",
+                                     av_error_string(ret)));
+}
+
+bool FramesDecoderCpu::RepeatLastFrame(uint8_t *data) {
+  // libavcodec is drained, but the frame count (without an index, the one from the container
+  // header) has more frames: the frames past the last picture (e.g. a truncated file, or a
+  // trailing not-coded VOP) repeat the last decoded one
+  if (!last_frame_->buf[0]) {
+    next_frame_idx_ = -1;
+    return false;
+  }
+  av_frame_unref(frame_);
+  int ret = av_frame_ref(frame_, last_frame_);
+  DALI_ENFORCE(ret >= 0, make_string("Could not reference the last decoded frame: ",
+                                     av_error_string(ret)));
+  LOG_LINE << (data ? "Read" : "Skip") << " frame (repeat of the last decoded one), index "
+           << next_frame_idx_ << std::endl;
+  if (data) {
+    CopyToOutput(data);
+  }
+  ++next_frame_idx_;
+  if (next_frame_idx_ >= NumFrames()) {
+    next_frame_idx_ = -1;
+  }
+  return true;
 }
 
 
@@ -224,6 +262,9 @@ bool FramesDecoderCpu::ReadRegularFrame(uint8_t *data) {
     if (ret == AVERROR_EOF) {
       break;
     }
+    DALI_ENFORCE(ret >= 0,
+                 make_string("Failed to receive frame from decoder: ", av_error_string(ret)));
+    KeepAsLastFrame();
 
     LOG_LINE << (copy_to_output ? "Read" : "Skip") << " frame (ReadRegularFrame), index "
              << next_frame_idx_ << ", timestamp " << std::setw(5) << frame_->pts
@@ -251,10 +292,11 @@ bool FramesDecoderCpu::ReadRegularFrame(uint8_t *data) {
 bool FramesDecoderCpu::ReadFlushFrame(uint8_t *data) {
   bool copy_to_output = data != nullptr;
   if (avcodec_receive_frame(codec_ctx_, frame_) < 0) {
+    // The caller decides what the frames that the decoder did not return are (see RepeatLastFrame)
     flush_state_ = false;
-    next_frame_idx_ = -1;
     return false;
   }
+  KeepAsLastFrame();
 
   if (copy_to_output) {
     CopyToOutput(data);
@@ -344,7 +386,8 @@ bool FramesDecoderCpu::SelectVideoStream(int stream_id) {
   }
 
   frame_.reset(av_frame_alloc());
-  if (!frame_) {
+  last_frame_.reset(av_frame_alloc());
+  if (!frame_ || !last_frame_) {
     DALI_WARN("Could not allocate the av frame");
     return false;
   }
