@@ -49,9 +49,10 @@ Q: How big is the speedup of using DALI compared to loading using OpenCV? Especi
 ######################################################################################################
 A: DALI utilizes nvJPEG to accelerate JPEG decoding. It achieves up to 2.5x speedup with
 NVIDIA A100 Ampere GPU - `see for details <https://developer.nvidia.com/blog/loading-data-fast-with-dali-and-new-jpeg-decoder-in-a100/>`__.
-In case of other image formats, for which there's no GPU accelerated decoding, DALI uses either OpenCV
-(like for PNG) or dedicated library directly, like libtiff. In this case, the performance should
-be comparable.
+DALI uses NVIDIA nvImageCodec to decode images. For formats without GPU-accelerated decoding,
+it uses a CPU decoder through nvImageCodec. The actual speedup depends on the image format,
+decoder backend, and workload. See the
+`image decoder reference <operations/nvidia.dali.fn.decoders.image.html>`__ for details.
 
 Q: Can you use DALI with DeepStream?
 ####################################
