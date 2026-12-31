@@ -113,6 +113,10 @@ This operator can be used in the following modes:
   process-wide with an environment variable ``DALI_GDS_CHUNK_SIZE``. Valid values are powers of 2
   between 4096 and 16M, with the default being 2M. For convenience, the value can be specified
   with a k or M suffix, applying a multiplier of 1024 and 2^20, respectively.
+
+.. note::
+  Complex data types (``complex64`` and ``complex128``) are supported only by the ``cpu``
+  backend. The ``gpu`` backend does not support complex ``.npy`` files.
 )")
   .NumInput(0)
   .NumOutput(1)  // (Arrays)

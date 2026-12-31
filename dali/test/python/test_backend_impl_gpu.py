@@ -1,4 +1,4 @@
-# Copyright (c) 2020-2025, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2020-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -244,12 +244,18 @@ def test_cuda_array_interface_tensor_list_gpu_to_cpu_device_id():
     assert np.allclose(arr.get(), tensor_list.as_cpu().as_tensor())
 
 
-def check_cuda_array_types(t):
+def _make_test_array(t):
     if cp.issubdtype(t, cp.unsignedinteger):
         arr = [[0.39, 1.5], [1.5, 0.33]]
+    elif cp.issubdtype(t, cp.complexfloating):
+        arr = [[-0.39 + 0.5j, 1.5 - 2.1j], [-1.5 + 0.1j, 0.33 + 1.2j]]
     else:
         arr = [[-0.39, 1.5], [-1.5, 0.33]]
-    arr = cp.array(arr, dtype=t)
+    return cp.array(arr, dtype=t)
+
+
+def check_cuda_array_types(t):
+    arr = _make_test_array(t)
     tensor = TensorGPU(arr, "HW")
     assert cp.allclose(arr, cp.asanyarray(tensor))
 
@@ -268,16 +274,32 @@ def test_cuda_array_interface_types():
         cp.float64,
         cp.float32,
         cp.float16,
+        cp.complex64,
+        cp.complex128,
     ]:
         yield check_cuda_array_types, t
 
 
+def test_cuda_array_interface_invalid_complex_typestr():
+    class _MockCudaArray:
+        def __init__(self, data, typestr):
+            self.__cuda_array_interface__ = {
+                "version": 3,
+                "shape": data.shape,
+                "typestr": typestr,
+                "data": (data.data.ptr, True),
+            }
+
+    buf = cp.zeros((2, 4), dtype=cp.float32)
+    for bad_typestr in ("=c4", "<c32"):
+        with assert_raises(RuntimeError, glob="*unknown format string*"):
+            TensorGPU(_MockCudaArray(buf, bad_typestr))
+    with assert_raises(RuntimeError, glob="*Non-native byte order*"):
+        TensorGPU(_MockCudaArray(buf, "|c8"))
+
+
 def check_dlpack_types(t):
-    if cp.issubdtype(t, cp.unsignedinteger):
-        _arr = [[0.39, 1.5], [1.5, 0.33]]
-    else:
-        _arr = [[-0.39, 1.5], [-1.5, 0.33]]
-    arr = cp.array(_arr, dtype=t)
+    arr = _make_test_array(t)
     tensor = TensorGPU(arr.__dlpack__(), "HW")
     assert cp.allclose(arr, cp.asanyarray(tensor))
 
@@ -295,6 +317,8 @@ def test_dlpack_interface_types():
         cp.float64,
         cp.float32,
         cp.float16,
+        cp.complex64,
+        cp.complex128,
     ]:
         yield check_dlpack_types, t
 

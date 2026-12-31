@@ -679,6 +679,23 @@ def test_integer_constant_overflow(value, dtype):
         pipe().run()
 
 
+def test_complex_constant_unsupported():
+    for val, kwargs in (
+        (np.array([1 + 2j], dtype=np.complex64), {}),
+        (np.array([1 + 2j], dtype=np.complex128), {}),
+        (np.array([1.0], dtype=np.float32), {"dtype": types.COMPLEX64}),
+    ):
+        with assert_raises(TypeError, glob="*Complex data types are not supported*"):
+            types.Constant(val, **kwargs)
+
+    @pipeline_def(batch_size=1, num_threads=1, device_id=None)
+    def pipe():
+        return types.Constant([1.0]) + np.array([1 + 2j], dtype=np.complex128)
+
+    with assert_raises(TypeError, glob="*Complex data types are not supported*"):
+        pipe()
+
+
 @attr("slow")
 def slow_test_arithmetic_ops():
     for kinds in bin_input_kinds:

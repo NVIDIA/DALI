@@ -176,6 +176,8 @@ def to_numpy_type(dali_type):
             DALIDataType.FLOAT: np.float32,
             DALIDataType.FLOAT64: np.float64,
             DALIDataType.BOOL: np.bool_,
+            DALIDataType.COMPLEX64: np.complex64,
+            DALIDataType.COMPLEX128: np.complex128,
         }
 
     return _numpy_types[dali_type]
@@ -485,6 +487,11 @@ _type_name_to_dali_type = {
     "float32": DALIDataType.FLOAT,
     "float64": DALIDataType.FLOAT64,
     "double": DALIDataType.FLOAT64,
+    "complex": DALIDataType.COMPLEX64,
+    "complex64": DALIDataType.COMPLEX64,
+    "csingle": DALIDataType.COMPLEX64,
+    "complex128": DALIDataType.COMPLEX128,
+    "cdouble": DALIDataType.COMPLEX128,
 }
 
 dali_type_converters = []
@@ -531,18 +538,14 @@ def _preprocess_constant_array_type(value, dtype=None):
 
 def ConstantNode(device, value, dtype, shape, layout, **kwargs):
     data = value
-    if _is_compatible_array_type(value):
+    is_array = _is_compatible_array_type(value)
+    if is_array:
         value = _preprocess_constant_array_type(value, dtype)
 
         # At this point value is a numpy array or a torch tensor. They have very similar API
         actual_type = to_dali_type(value.dtype)
         if dtype is None:
             dtype = actual_type
-        if shape is not None:
-            value = value.reshape(shape)
-        else:
-            shape = list(value.shape)  # torch uses torch.Size instead of list
-        data = value.flatten().tolist()
     else:
 
         def isseq(v):
@@ -609,6 +612,19 @@ def ConstantNode(device, value, dtype, shape, layout, **kwargs):
         actual_type = _type_from_value_or_list(value)
         if dtype is None:
             dtype = actual_type
+
+    if actual_type in (DALIDataType.COMPLEX64, DALIDataType.COMPLEX128) or dtype in (
+        DALIDataType.COMPLEX64,
+        DALIDataType.COMPLEX128,
+    ):
+        raise TypeError("Complex data types are not supported by Constant.")
+
+    if is_array:
+        if shape is not None:
+            value = value.reshape(shape)
+        else:
+            shape = list(value.shape)  # torch uses torch.Size instead of list
+        data = value.flatten().tolist()
 
     import nvidia.dali.fn as fn
 
