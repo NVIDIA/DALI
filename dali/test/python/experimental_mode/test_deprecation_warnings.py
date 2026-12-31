@@ -25,15 +25,19 @@ import nvidia.dali.backend as _b
 from nvidia.dali.experimental import dynamic as ndd
 from nvidia.dali.experimental.dynamic import _op_builder
 
-load_test_operator_plugin()
-# ndd builds its operators once, on import, and plugin loading doesn't rebuild them - ndd may
-# already have been imported by another test module, so register the test operators explicitly.
-for _schema_name in (
-    "DynDeprecationWarningOp",
-    "sub__DynDeprecationWarningOp",
-    "sub__DynDeprecationReplacementOp",
-):
-    _op_builder.build_fn_wrapper(_op_builder.build_operator_class(_b.GetSchema(_schema_name)))
+
+def setUpModule():
+    load_test_operator_plugin()
+
+    # ndd builds its operators once, on import, and plugin loading doesn't rebuild them - ndd may
+    # already have been imported by another test module, so register the test operators explicitly.
+    for _schema_name in (
+        "DynDeprecationWarningOp",
+        "sub__DynDeprecationWarningOp",
+        "sub__DynDeprecationReplacementOp",
+    ):
+        _op_builder.build_fn_wrapper(_op_builder.build_operator_class(_b.GetSchema(_schema_name)))
+
 
 images_root = os.path.join(get_dali_extra_path(), "db", "single", "jpeg")
 

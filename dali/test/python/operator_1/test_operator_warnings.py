@@ -12,52 +12,44 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import importlib
 
 from nvidia.dali import fn, ops, Pipeline
 from nose2.tools import params
 from test_utils import load_test_operator_plugin
 from nose_utils import assert_warns
 
-load_test_operator_plugin()
+
+def setUpModule():
+    load_test_operator_plugin()
 
 
+# The operators are looked up in the test: they only exist once setUpModule loads the plugin.
 module_variants = [
+    ("nvidia.dali.fn", "deprecation_warning_op", "", "Additional message"),
+    ("nvidia.dali.ops", "DeprecationWarningOp", "", "Additional message"),
     (
-        fn.deprecation_warning_op,
-        "deprecation_warning_op",
-        "",
-        "Additional message",
-    ),
-    (ops.DeprecationWarningOp(), "DeprecationWarningOp", "", "Additional message"),
-    (
-        fn.sub.deprecation_warning_op,
+        "nvidia.dali.fn.sub",
         "deprecation_warning_op",
         "sub.sub.deprecation_warning_op",
         "Another message",
     ),
     (
-        ops.sub.DeprecationWarningOp(),
+        "nvidia.dali.ops.sub",
         "DeprecationWarningOp",
         "sub.sub.DeprecationWarningOp",
         "Another message",
     ),
-    (
-        fn.sub.sub.deprecation_warning_op,
-        "deprecation_warning_op",
-        "sub.sub.deprecation_warning_op",
-        "",
-    ),
-    (
-        ops.sub.sub.DeprecationWarningOp(),
-        "DeprecationWarningOp",
-        "sub.sub.DeprecationWarningOp",
-        "",
-    ),
+    ("nvidia.dali.fn.sub.sub", "deprecation_warning_op", "sub.sub.deprecation_warning_op", ""),
+    ("nvidia.dali.ops.sub.sub", "DeprecationWarningOp", "sub.sub.DeprecationWarningOp", ""),
 ]
 
 
 @params(*module_variants)
-def test_warnings(op, name, replacement, message):
+def test_warnings(module, name, replacement, message):
+    op = getattr(importlib.import_module(module), name)
+    if isinstance(op, type):
+        op = op()
 
     glob = f"WARNING: `{op.__module__}.{name}` is now deprecated."
     if replacement:
