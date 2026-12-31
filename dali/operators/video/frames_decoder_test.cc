@@ -14,7 +14,12 @@
 
 #include <cuda_runtime_api.h>
 #include <unistd.h>
+extern "C" {
+#include <libavutil/pixdesc.h>
+}
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -24,17 +29,20 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <random>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "dali/core/call_at_exit.h"
 #include "dali/core/cuda_error.h"
+#include "dali/core/cuda_stream.h"
 #include "dali/core/dev_buffer.h"
 #include "dali/core/device_guard.h"
 #include "dali/core/dynlink_cuda.h"
@@ -235,6 +243,11 @@ class FramesDecoderGpuTest : public FramesDecoderTestBase {
     ASSERT_NE(decoder.nvdecode_state_, nullptr);
     decoder.nvdecode_state_->last_decoded = picture_index;
     decoder.nvdecode_state_->last_mapped = false;
+  }
+
+  // Whether the last picture that the decoder sent to NVDEC was mapped (see NvDecodeState)
+  static bool IsLastPictureMapped(const FramesDecoderGpu &decoder) {
+    return decoder.nvdecode_state_ && decoder.nvdecode_state_->last_mapped;
   }
 
   // The NVDEC decoder cache of the current device, for the tests of the path that it takes
@@ -1328,14 +1341,16 @@ TEST_F(FramesDecoderGpuTest, SameFramesAsMappingAll) {
   }
   // Every picture of these is decoded (see FramesDecoderGpu::ProcessPictureDecode): only the
   // mapping differs
-  const std::pair<std::string, AVCodecID> without_decode_skip[] = {
-      {make_string(video_dir, "/vp8/vp8.webm"), AV_CODEC_ID_VP8},
-      {make_string(video_dir, "/vp9/vp9_0.mp4"), AV_CODEC_ID_VP9}};
-  for (const auto &[path, codec_id] : without_decode_skip) {
-    if (FramesDecoderGpu::IsCodecSupported(codec_id)) {
+  for (const auto &path : {make_string(video_dir, "/vp8/vp8.webm"),
+                           make_string(video_dir, "/vp9/vp9_0.mp4"),
+                           make_string(video_dir, "/mjpeg/mjpeg.avi")}) {
+    FramesIndexer indexer(path);
+    ASSERT_TRUE(indexer.IsValid()) << path;
+    if (indexer.ProbeMjpegPixelFormat() &&
+        FramesDecoderGpu::IsStreamSupported(indexer.CodecParameters())) {
       paths.push_back(path);
     } else {
-      GTEST_LOG_(WARNING) << "Skipping " << path << ": the codec is not supported by this GPU";
+      GTEST_LOG_(WARNING) << "Skipping " << path << ": its format is not supported by this GPU";
     }
   }
   for (auto &path : paths)
@@ -2019,9 +2034,7 @@ TEST_F(FramesDecoderGpuTest, IndexerGivesTheIndexOfTheDecoder) {
   }
 }
 
-// The files that the video reader skips as invalid are the same with the indexer as with the
-// decoder: a missing file, a file without a video stream, and a codec that is not supported by the
-// GPU decoder. The indexer only reports the codec, the reader checks it with the decoder.
+// The indexer (probed, checked with IsStreamSupported) and the decoder accept the same files.
 TEST_F(FramesDecoderGpuTest, IndexerIsValidForTheSameFilesAsTheDecoder) {
   const std::string video_dir = make_string(testing::dali_extra_path(), "/db/video");
   for (const auto &path : {make_string(video_dir, "/nonexistent.mp4"),
@@ -2030,7 +2043,8 @@ TEST_F(FramesDecoderGpuTest, IndexerIsValidForTheSameFilesAsTheDecoder) {
     SCOPED_TRACE(path);
     FramesDecoderGpu decoder(path);
     FramesIndexer indexer(path);
-    bool indexer_valid = indexer.IsValid() && FramesDecoderGpu::IsCodecSupported(indexer.CodecId());
+    bool indexer_valid = indexer.IsValid() && indexer.ProbeMjpegPixelFormat() &&
+                         FramesDecoderGpu::IsStreamSupported(indexer.CodecParameters());
     EXPECT_EQ(indexer_valid, decoder.IsValid());
   }
 }
@@ -2185,6 +2199,18 @@ TEST_F(FramesDecoderGpuTest, ReadsTheLastFrameOfCodecsWithoutDecodeLag) {
   }
 }
 
+TEST_F(FramesDecoderTest_CpuOnlyTests, IndexerProbesMjpegPixelFormatOnRequest) {
+  auto path = make_string(testing::dali_extra_path(), "/db/video/mjpeg/mjpeg.avi");
+  FramesIndexer unprobed(path);
+  ASSERT_TRUE(unprobed.IsValid());
+
+  FramesIndexer probed(path);
+  ASSERT_TRUE(probed.IsValid());
+  ASSERT_TRUE(probed.ProbeMjpegPixelFormat());
+  EXPECT_NE(probed.CodecParameters().format, AV_PIX_FMT_NONE);
+  ExpectIndexerGivesTheIndexOfTheDecoder(probed, unprobed);
+}
+
 TEST_F(FramesDecoderTest_CpuOnlyTests, IndexerGivesTheIndexOfTheDecoder) {
   const std::string video_dir = make_string(testing::dali_extra_path(), "/db/video");
   for (const auto &path : {make_string(video_dir, "/vp8/vp8.webm"),
@@ -2291,7 +2317,8 @@ TEST_F(FramesDecoderTest_CpuOnlyTests, IndexerIsValidForTheSameFilesAsTheDecoder
     SCOPED_TRACE(path);
     FramesDecoderCpu decoder(path);
     FramesIndexer indexer(path);
-    bool indexer_valid = indexer.IsValid() && FramesDecoderCpu::IsCodecSupported(indexer.CodecId());
+    bool indexer_valid =
+        indexer.IsValid() && FramesDecoderCpu::IsCodecSupported(indexer.CodecParameters().codec_id);
     EXPECT_EQ(indexer_valid, decoder.IsValid());
   }
 }
@@ -2851,6 +2878,40 @@ int KeyframeNalType(AVCodecID codec, const std::vector<uint8_t> &data, size_t si
   return detail::HasKeyframeNal(packet, codec, length_size, &type) ? type : -1;
 }
 
+/**
+ * Keeps the legacy default stream busy with GPU work, queued from another thread (as a training
+ * loop on a framework's default stream would) for as long as it exists.
+ */
+class LegacyStreamLoad {
+ public:
+  LegacyStreamLoad() {
+    buffer_.resize(256 << 20);
+    CUDA_CALL(cudaGetDevice(&device_id_));
+    thread_ = std::thread([this] {
+      CUDA_CALL(cudaSetDevice(device_id_));
+      while (!stop_) {
+        for (int i = 0; i < 8; i++)
+          CUDA_CALL(cudaMemsetAsync(buffer_.data(), i, buffer_.size(), cudaStreamLegacy));
+        started_ = true;
+        CUDA_CALL(cudaStreamSynchronize(cudaStreamLegacy));
+      }
+    });
+    while (!started_)
+      std::this_thread::yield();
+  }
+
+  ~LegacyStreamLoad() {
+    stop_ = true;
+    thread_.join();
+  }
+
+ private:
+  DeviceBuffer<uint8_t> buffer_;
+  int device_id_ = 0;
+  std::atomic<bool> started_{false}, stop_{false};
+  std::thread thread_;
+};
+
 }  // namespace
 
 TEST(NalFramingTest, LengthSizeFromExtradata) {
@@ -2980,6 +3041,199 @@ TEST(NalFramingTest, ReportsTheTypeOfTheKeyframeNal) {
   AppendLengthPrefixedNal(two, 4, {0x28, 0x01}, 50);
   AppendLengthPrefixedNal(two, 4, {0x2a, 0x01}, 50);
   EXPECT_EQ(KeyframeNalType(AV_CODEC_ID_HEVC, two, two.size(), 4), 20);
+}
+
+namespace {
+
+/**
+ * Changes the frame size that an AVI declares, in its stream format chunk ('strf', the chunk size,
+ * the bitmap header size, the width and the height), and returns the one it declared before.
+ */
+std::pair<int, int> DeclareAviFrameSize(std::vector<char> &avi, int width, int height) {
+  const std::string strf = "strf";
+  auto it = std::search(avi.begin(), avi.end(), strf.begin(), strf.end());
+  if (it == avi.end())
+    throw std::runtime_error("Unexpected AVI header");
+  int32_t *size = reinterpret_cast<int32_t *>(&*it + 12);
+  std::pair<int, int> declared = {size[0], size[1]};
+  size[0] = width;
+  size[1] = height;
+  return declared;
+}
+
+/**
+ * Reads all the frames of the video with the GPU decoder, which must fail with an error whose
+ * message contains `message` (the CPU decoder's). A CUDA error is a std::runtime_error too, hence
+ * the message.
+ */
+void ExpectFrameSizeMismatch(const std::vector<char> &video, const std::string &message) {
+  FramesDecoderGpu gpu_decoder(video.data(), video.size());
+  ASSERT_TRUE(gpu_decoder.IsValid());
+  DeviceBuffer<uint8_t> frame_device;
+  frame_device.resize(gpu_decoder.FrameSize());
+  std::string error = "no error";
+  try {
+    while (gpu_decoder.ReadNextFrame(frame_device.data())) {
+    }
+  } catch (const std::exception &e) {
+    error = e.what();
+  }
+  EXPECT_NE(error.find(message), std::string::npos) << "GPU: " << error;
+}
+
+}  // namespace
+
+// The GPU decoder checks every MJPEG frame against the size of the video, as the CPU one does, and
+// rejects one of another size (from the start or partway through) instead of decoding it to an
+// output of the wrong size.
+TEST_F(FramesDecoderGpuTest, MjpegRejectsFramesOfAnotherSize) {
+  if (!FramesDecoderGpu::CanNvdecDecode(cudaVideoCodec_JPEG, cudaVideoChromaFormat_444)) {
+    GTEST_SKIP() << "NVDEC does not support 8-bit 4:4:4 JPEG on this GPU";
+  }
+  const auto video = MemoryVideo(
+      make_string(testing::dali_extra_path(), "/db/video/mjpeg/mjpeg.avi"));
+  {
+    SCOPED_TRACE("declared size differs from the one of the frames");
+    auto declared = video;
+    ASSERT_EQ(DeclareAviFrameSize(declared, 640, 360), std::make_pair(1280, 720));
+    ExpectFrameSizeMismatch(declared, "Decoded frame dimensions (1280x720)");
+  }
+  {
+    SCOPED_TRACE("frame size changes partway through");
+    // The frame height, in the SOF0 segment of every frame, goes from 720 to 352 at the 6th frame
+    auto changed = video;
+    const char sof0[] = {'\xff', '\xc0', '\x00', '\x11', '\x08'};
+    int num_frames = 0;
+    for (auto it = changed.begin();
+         (it = std::search(it, changed.end(), std::begin(sof0), std::end(sof0))) != changed.end();
+         it += sizeof(sof0)) {
+      ASSERT_EQ((static_cast<uint8_t>(it[5]) << 8) | static_cast<uint8_t>(it[6]), 720);
+      if (num_frames++ >= 5) {
+        it[5] = static_cast<char>(352 >> 8);
+        it[6] = static_cast<char>(352 & 0xff);
+      }
+    }
+    ASSERT_GT(num_frames, 10);
+    ExpectFrameSizeMismatch(changed, "Decoded frame dimensions (1280x352)");
+  }
+}
+
+// NVDEC outputs a JPEG as YCbCr, so the JPEGs coded as RGB or with 4 components (CMYK, YCCK,
+// alpha) can't be decoded correctly on the GPU, whatever the GPU: they are rejected. 8-bit 4:2:0
+// is supported wherever MJPEG is.
+TEST_F(FramesDecoderGpuTest, MjpegOnlyYCbCrAndGrayscaleAreSupported) {
+  if (!FramesDecoderGpu::IsCodecSupported(AV_CODEC_ID_MJPEG, false))
+    GTEST_SKIP() << "NVDEC does not support JPEG on this GPU";
+  for (auto pix_fmt : {AV_PIX_FMT_GBRP, AV_PIX_FMT_YUVA420P, AV_PIX_FMT_PAL8}) {  // RGB, alpha, PAL
+    EXPECT_FALSE(FramesDecoderGpu::IsStreamSupported(AV_CODEC_ID_MJPEG, pix_fmt))
+        << av_get_pix_fmt_name(pix_fmt);
+  }
+  EXPECT_TRUE(FramesDecoderGpu::IsStreamSupported(AV_CODEC_ID_MJPEG, AV_PIX_FMT_YUVJ420P));
+  EXPECT_EQ(FramesDecoderGpu::IsStreamSupported(AV_CODEC_ID_MJPEG, AV_PIX_FMT_GRAY8),
+            FramesDecoderGpu::CanNvdecDecode(cudaVideoCodec_JPEG,
+                                             cudaVideoChromaFormat_Monochrome));
+}
+
+TEST_F(FramesDecoderGpuTest, MjpegDecodesMultipleFrames) {
+  // DALI-4918. LegacyStreamLoad makes a missing JPEG wait (NvDecodeState::jpeg_decoded_events)
+  // show up every time, as blank or stale frames.
+
+  // The test file is 8-bit 4:4:4 (yuvj444p), which not every NVDEC generation can decode.
+  if (!FramesDecoderGpu::CanNvdecDecode(cudaVideoCodec_JPEG, cudaVideoChromaFormat_444)) {
+    GTEST_SKIP() << "NVDEC does not support 8-bit 4:4:4 JPEG on this GPU";
+  }
+  auto mjpeg_path = make_string(testing::dali_extra_path(), "/db/video/mjpeg/mjpeg.avi");
+  FramesDecoderCpu cpu_decoder(mjpeg_path, DALI_RGB);
+  ASSERT_TRUE(cpu_decoder.IsValid());
+  cpu_decoder.BuildIndex();
+  int num_frames = cpu_decoder.NumFrames();
+  ASSERT_GT(num_frames, 1);
+
+  LegacyStreamLoad legacy_stream_load;
+  // The setup in which a missing wait failed every time (TITAN V, RTX A400); H100 does not show it
+  constexpr int kNumGpuDecoders = 3;
+  std::vector<CUDAStream> streams;
+  std::vector<std::unique_ptr<FramesDecoderGpu>> gpu_decoders;
+  for (int d = 0; d < kNumGpuDecoders; ++d) {
+    streams.push_back(CUDAStream::Create(true));
+    gpu_decoders.push_back(std::make_unique<FramesDecoderGpu>(mjpeg_path, streams[d], DALI_RGB));
+    ASSERT_TRUE(gpu_decoders[d]->IsValid());
+    gpu_decoders[d]->BuildIndex();
+    ASSERT_EQ(gpu_decoders[d]->NumFrames(), num_frames);
+    ASSERT_EQ(gpu_decoders[d]->FrameSize(), cpu_decoder.FrameSize());
+  }
+
+  std::vector<uint8_t> expected(cpu_decoder.FrameSize());
+  std::vector<uint8_t> actual(cpu_decoder.FrameSize());
+  DeviceBuffer<uint8_t> frame_device;
+  frame_device.resize(cpu_decoder.FrameSize());
+  for (int i = 0; i < num_frames; ++i) {
+    ASSERT_TRUE(cpu_decoder.ReadNextFrame(expected.data())) << "CPU: failed decoding frame " << i;
+    for (int d = 0; d < kNumGpuDecoders; ++d) {
+      ASSERT_TRUE(gpu_decoders[d]->ReadNextFrame(frame_device.data()))
+          << "GPU decoder " << d << ": failed decoding frame " << i;
+      CUDA_CALL(cudaMemcpyAsync(actual.data(), frame_device.data(), actual.size(),
+                                cudaMemcpyDeviceToHost, streams[d]));
+      CUDA_CALL(cudaStreamSynchronize(streams[d]));
+      // The two backends use different JPEG decoders, and the GPU output has 4:2:0 chroma, while
+      // this file is 4:4:4. On this file (a flat background with the frame number drawn on it),
+      // their frames differ by 0.02 at most on average, neighbouring frames by 0.07 at least, and
+      // a blank frame by tens. A loss of chroma resolution is not visible here.
+      CompareFrameAvgError(i, actual.size(), cpu_decoder.Width(), cpu_decoder.Height(),
+                           actual.data(), expected.data(), 0.05);
+    }
+  }
+}
+
+// The legacy default stream is held by a host function for a second; the destructor of a decoder
+// with an unmapped last JPEG picture must not return before it is released (see ~NvDecodeState).
+TEST_F(FramesDecoderGpuTest, MjpegDecoderGoesBackToCacheWithItsLastDecodeDone) {
+  if (!FramesDecoderGpu::CanNvdecDecode(cudaVideoCodec_JPEG, cudaVideoChromaFormat_444)) {
+    GTEST_SKIP() << "NVDEC does not support 8-bit 4:4:4 JPEG on this GPU";
+  }
+  auto path = make_string(testing::dali_extra_path(), "/db/video/mjpeg/mjpeg.avi");
+  auto stream = CUDAStream::Create(true);  // non-blocking: it does not wait for the legacy stream
+  auto decoder = std::make_unique<FramesDecoderGpu>(path, stream, DALI_RGB);
+  ASSERT_TRUE(decoder->IsValid());
+  decoder->BuildIndex();
+  ASSERT_GT(decoder->NumFrames(), 3);
+  ASSERT_TRUE(decoder->ReadNextFrame(FrameData()));
+  CUDA_CALL(cudaDeviceSynchronize());
+
+  std::atomic<bool> gate_open{false};
+  CUDA_CALL(cudaLaunchHostFunc(cudaStreamLegacy, [](void *open) {
+    while (!static_cast<std::atomic<bool> *>(open)->load())
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }, &gate_open));
+  std::thread opener([&] {
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    gate_open = true;
+  });
+  // Also if something below throws: the host function reads gate_open until it is opened
+  auto open_gate = AtScopeExit([&] {
+    gate_open = true;
+    if (opener.joinable())
+      opener.join();
+    CUDA_DTOR_CALL(cudaDeviceSynchronize());
+  });
+
+  // Skipping frame 1 decodes the next picture, behind the gate, and does not map it
+  bool skipped = decoder->ReadNextFrame(nullptr);
+  bool decode_waited_on_host = gate_open;
+  bool last_mapped = IsLastPictureMapped(*decoder);
+  decoder.reset();
+  bool released_after_decode = gate_open;
+
+  opener.join();
+  CUDA_CALL(cudaDeviceSynchronize());
+  ASSERT_TRUE(skipped);
+  if (decode_waited_on_host) {
+    GTEST_SKIP() << "Submitting a JPEG picture waited for the legacy default stream on this "
+                 << "platform: the decode was done before the decoder was destroyed";
+  }
+  ASSERT_FALSE(last_mapped) << "the test needs a last picture that was decoded but not mapped";
+  EXPECT_TRUE(released_after_decode)
+      << "the NVDEC decoder went back to the cache before its last JPEG decode was done";
 }
 
 }  // namespace dali

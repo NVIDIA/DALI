@@ -37,6 +37,10 @@ The following codecs are supported by the Mixed backend only:
 * H.264/AVC
 * H.265/HEVC
 
+.. note::
+  NVDEC converts 4:2:2 and 4:4:4 MJPEG chroma to 4:2:0. Use the CPU backend to preserve the
+  source chroma resolution.
+
 Each output sample is a sequence of frames with shape ``(F, H, W, C)`` where:
 
 * ``F`` is the number of frames in the sequence (can vary between samples)
