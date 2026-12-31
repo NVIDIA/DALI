@@ -19,6 +19,7 @@ that are dynamically added during module initialization.
 """
 
 import operator as _operator
+import os as _os
 import random as _random
 import threading as _threading
 import typing as _typing
@@ -223,6 +224,9 @@ class RNG:
 # Thread-local storage for the default RNG
 _thread_local = _threading.local()
 
+# Otherwise, all forked processes would generate the same numbers
+_os.register_at_fork(after_in_child=lambda: _thread_local.__dict__.clear())
+
 
 def get_default_rng():
     """Get the default RNG for the current thread.
@@ -249,7 +253,7 @@ def set_seed(seed):
     """Set the seed for the default thread-local RNG.
 
     This affects all subsequent calls to random operators that don't specify
-    an explicit RNG.
+    an explicit RNG. Subprocesses don't inherit the seed.
 
     Parameters
     ----------
