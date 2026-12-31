@@ -67,6 +67,35 @@ PipelineParams ToCppParams(const daliPipelineParams_t &params) {
   return cpp_params;
 }
 
+void FromCppParams(daliPipelineParams_t &params, const PipelineParams &cpp_params) {
+  params = {};
+
+  if (cpp_params.max_batch_size)
+    DALI_SET_PARAM(params, max_batch_size, *cpp_params.max_batch_size);
+  if (cpp_params.num_threads)
+    DALI_SET_PARAM(params, num_threads, *cpp_params.num_threads);
+  if (cpp_params.device_id)
+    DALI_SET_PARAM(params, device_id, *cpp_params.device_id);
+  if (cpp_params.seed)
+    DALI_SET_PARAM(params, seed, *cpp_params.seed);
+  if (cpp_params.executor_type)
+    DALI_SET_PARAM(params, exec_type, static_cast<daliExecType_t>(*cpp_params.executor_type));
+  if (cpp_params.executor_flags)
+    DALI_SET_PARAM(params, exec_flags, static_cast<daliExecFlags_t>(*cpp_params.executor_flags));
+
+  if (cpp_params.prefetch_queue_depths)
+    DALI_SET_PARAM(params, prefetch_queue_depths, daliPrefetchQueueSizes_t{
+                     cpp_params.prefetch_queue_depths->cpu_size,
+                     cpp_params.prefetch_queue_depths->gpu_size });
+
+  if (cpp_params.enable_checkpointing)
+    DALI_SET_PARAM(params, enable_checkpointing, *cpp_params.enable_checkpointing);
+  if (cpp_params.enable_memory_stats)
+    DALI_SET_PARAM(params, enable_memory_stats, *cpp_params.enable_memory_stats);
+  if (cpp_params.bytes_per_sample_hint)
+    DALI_SET_PARAM(params, bytes_per_sample_hint, *cpp_params.bytes_per_sample_hint);
+}
+
 namespace {
 
 void DestroyPipelineWrapper(void *wrapper) {
@@ -319,6 +348,16 @@ daliResult_t daliPipelineDestroy(daliPipeline_h pipeline) {
   DALI_EPILOG();
 }
 
+daliResult_t daliPipelineGetParams(
+      daliPipeline_h pipeline,
+      daliPipelineParams_t *out_params) {
+  DALI_PROLOG();
+  auto pipe = ToPointer(pipeline);
+  CHECK_OUTPUT(out_params);
+  FromCppParams(*out_params, pipe->Unwrap()->GetParams());
+  DALI_EPILOG();
+}
+
 daliResult_t daliPipelineDeserialize(
       daliPipeline_h *out_pipe_handle,
       const void *serialized_pipeline,
@@ -333,6 +372,18 @@ daliResult_t daliPipelineDeserialize(
       serialized_pipeline,
       serialized_pipeline_size,
       *param_overrides);
+  DALI_EPILOG();
+}
+
+daliResult_t daliPipelineIsDeserializable(
+      daliBool *out_is_deserializable,
+      const void *serialized_pipeline,
+      size_t serialized_pipeline_size) {
+  DALI_PROLOG();
+  CHECK_OUTPUT(out_is_deserializable);
+  NOT_NULL(serialized_pipeline);
+  *out_is_deserializable = dali::Pipeline::IsDeserializable(std::string(
+      static_cast<const char *>(serialized_pipeline), serialized_pipeline_size));
   DALI_EPILOG();
 }
 
