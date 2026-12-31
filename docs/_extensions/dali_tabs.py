@@ -57,7 +57,7 @@ def _transform_container_to_tabset(match: re.Match) -> str:
                 lines.append("")
         lines.append("")
 
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n"
 
 
 def include_read_handler(

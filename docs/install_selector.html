@@ -95,13 +95,18 @@
       <button class="sd-btn" value="paddlepaddle">PaddlePaddle</button>
     </div>
   </div>
+  <div class="dali-install-row" id="dali-install-tag-row" hidden>
+    <label class="dali-install-label" for="dali-install-tag">Image tag</label>
+    <input id="dali-install-tag" type="text" autocomplete="off" spellcheck="false"
+           aria-describedby="dali-install-note" maxlength="128">
+  </div>
   <div class="dali-install-row">
     <span class="dali-install-label dali-install-run">Run this command</span>
     <div class="dali-install-command">
       <div class="highlight-bash notranslate"><div class="highlight"><pre></pre></div></div>
-      <button class="dali-install-copy" title="Copy command"><i class="fa-regular fa-copy"></i></button>
+      <button class="dali-install-copy" title="Copy command" disabled><i class="fa-regular fa-copy"></i></button>
     </div>
-    <p class="dali-install-note"></p>
+    <p class="dali-install-note" id="dali-install-note"></p>
   </div>
 </div>
 
@@ -110,6 +115,8 @@
   const root = document.getElementById("dali-install");
   const pre = root.querySelector("pre");
   const copyButton = root.querySelector(".dali-install-copy");
+  const tagRow = root.querySelector("#dali-install-tag-row");
+  const tagInput = root.querySelector("#dali-install-tag");
   const state = {method: "pip", release: "stable", cuda: "13", tf: "no", framework: "pytorch"};
 
   const about = {
@@ -125,8 +132,8 @@
     tensorflow: {tag: "25.02-tf2-py3", dali: "1.46.0"},
     paddlepaddle: {tag: "24.12-py3", dali: "1.44.0"},
   };
-  // Replaced by the newest monthly tags when the page is served from docs.nvidia.com.
-  const latestTags = {pytorch: "<yy.mm>-py3", jax: "<yy.mm>-py3"};
+  const latestTags = {pytorch: "", jax: ""};
+  const manualTags = {pytorch: "", jax: ""};
 
   // Puts each part on its own line if the command is wider than the code block (71 characters).
   function formatCommand(...parts) {
@@ -147,7 +154,11 @@
     }
     if (s.method === "docker") {
       const final = finalContainers[s.framework];
-      const tag = final ? final.tag : latestTags[s.framework];
+      const tag = final?.tag || latestTags[s.framework] || manualTags[s.framework].trim();
+      if (!/^[\w][\w.-]{0,127}$/.test(tag)) {
+        const catalog = `https://catalog.ngc.nvidia.com/orgs/nvidia/containers/${s.framework}/tags`;
+        return {command: "", note: `Choose a tag in the <a href="${catalog}">NGC catalog</a> and enter it above.`};
+      }
       return {
         command: formatCommand(
           "docker run --gpus all -it --rm",
@@ -195,8 +206,13 @@
     }
     root.querySelector('[data-key="cuda"] [value="12"]').disabled = weekly;
 
+    tagRow.hidden = s.method !== "docker" || Boolean(finalContainers[s.framework] || latestTags[s.framework]);
+    if (!tagRow.hidden && tagInput.value !== manualTags[s.framework]) {
+      tagInput.value = manualTags[s.framework];
+    }
     const {command, note} = select(s);
     pre.textContent = command;
+    copyButton.disabled = !command;
     root.querySelector(".dali-install-run").hidden = !command;
     root.querySelector(".dali-install-command").hidden = !command;
     root.querySelector(".dali-install-note").innerHTML = note;
@@ -208,6 +224,11 @@
       state[button.parentElement.dataset.key] = button.value;
       render();
     }
+  });
+
+  tagInput.addEventListener("input", () => {
+    manualTags[state.framework] = tagInput.value;
+    render();
   });
 
   copyButton.addEventListener("click", () => {
@@ -226,7 +247,7 @@
   // Read the latest tags from same-origin release notes because NGC's API blocks cross-origin requests
   for (const framework of Object.keys(latestTags)) {
     fetch(`/deeplearning/frameworks/${framework}-release-notes/index.html`)
-      .then((response) => response.text())
+      .then((response) => response.ok ? response.text() : "")
       .then((html) => {
         const pattern = new RegExp(`${framework}-release-notes/rel-(\\d\\d)-(\\d\\d)\\.html`, "g");
         const releases = [...html.matchAll(pattern)].map((m) => `${m[1]}.${m[2]}`);
