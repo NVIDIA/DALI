@@ -22,6 +22,7 @@ monitoring.
 import json
 import time
 from collections import deque
+from itertools import islice
 from typing import Any, Dict, Iterator, Optional
 
 from torch.utils.data import DataLoader
@@ -98,7 +99,7 @@ class LoaderEvaluator:
         self.cached_batches.clear()
         self.cache_ready = False
 
-        for batch in self.dataloader:
+        for batch in islice(self.dataloader, self.num_cached_batches):
             self.cached_batches.append(batch)
             # Cache is ready when we have at least one batch cached
             if len(self.cached_batches) > 0:

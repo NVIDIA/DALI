@@ -18,6 +18,7 @@ import tempfile
 import unittest
 import sys
 from io import StringIO
+from unittest.mock import Mock
 
 import torch
 from torch.utils.data import DataLoader, TensorDataset
@@ -427,7 +428,10 @@ class TestLoaderEvaluatorEdgeCases(unittest.TestCase):
         data = torch.randn(100, 3, 32, 32)
         targets = torch.randint(0, 10, (100,))
         sample_dataset = TensorDataset(data, targets)
-        sample_dataloader = DataLoader(sample_dataset, batch_size=16, num_workers=0)
+        collate = Mock(wraps=torch.utils.data.default_collate)
+        sample_dataloader = DataLoader(
+            sample_dataset, batch_size=16, num_workers=0, collate_fn=collate
+        )
 
         # Test replay mode with fewer cached batches than the original dataset
         replay_loader = LoaderEvaluator(sample_dataloader, mode="replay", num_cached_batches=2)
@@ -442,3 +446,4 @@ class TestLoaderEvaluatorEdgeCases(unittest.TestCase):
         self.assertEqual(
             batch_count, original_length
         )  # Should wrap around cache to match original length
+        self.assertEqual(collate.call_count, 2)
