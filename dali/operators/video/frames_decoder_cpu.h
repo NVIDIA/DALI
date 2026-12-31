@@ -30,8 +30,11 @@ class DLL_PUBLIC FramesDecoderCpu : public FramesDecoderBase {
    *
    * @param filename Path to a video file.
    * @param image_type Image type of the video.
+   * @param num_threads The threads libavcodec decodes with (frame threading); 1: decodes on the
+   *                    calling thread.
    */
-   explicit FramesDecoderCpu(const std::string &filename, DALIImageType image_type = DALI_RGB);
+   explicit FramesDecoderCpu(const std::string &filename, DALIImageType image_type = DALI_RGB,
+                             int num_threads = 1);
 
   /**
    * @brief Construct a new FramesDecoder object.
@@ -91,6 +94,7 @@ class DLL_PUBLIC FramesDecoderCpu : public FramesDecoderBase {
   const AVCodec *codec_ = nullptr;
   std::unique_ptr<SwsContext, decltype(&sws_freeContext)> sws_ctx_{
     nullptr, sws_freeContext};
+  int num_threads_ = 1;
   std::optional<bool> sws_src_full_range_;
   std::optional<int> sws_src_colorspace_;
 
