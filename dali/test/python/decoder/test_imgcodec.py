@@ -98,6 +98,27 @@ def test_image_decoder():
                     yield run_decode, data_path, batch_size, device, threads
 
 
+def _test_image_decoder_rejects_lab(decoder, device, kwargs):
+    @pipeline_def(batch_size=1, num_threads=1, device_id=0)
+    def pipe():
+        encoded = fn.external_source(name="encoded")
+        return decoder(encoded, device=device, output_type=types.LAB, **kwargs)
+
+    assert_raises(ValueError, pipe().build, glob="*Image decoders do not support LAB output*")
+
+
+def test_image_decoder_rejects_lab():
+    for decoder, kwargs in [
+        (fn.decoders.image, {}),
+        (fn.decoders.image_crop, {"crop": (2, 2)}),
+        (fn.decoders.image_slice, {"start": [0], "end": [1], "axes": [0]}),
+        (fn.decoders.image_random_crop, {}),
+        (fn.experimental.decoders.image, {}),
+    ]:
+        for device in ["cpu", "mixed"]:
+            yield _test_image_decoder_rejects_lab, decoder, device, kwargs
+
+
 @pipeline_def
 def create_decoder_slice_pipeline(data_path, device):
     jpegs, _ = fn.readers.file(file_root=data_path, shard_id=0, num_shards=1, name="Reader")

@@ -1,4 +1,4 @@
-// Copyright (c) 2018-2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2018-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -16,6 +16,7 @@
 #ifndef DALI_OPERATORS_IMAGE_COLOR_COLOR_SPACE_CONVERSION_H_
 #define DALI_OPERATORS_IMAGE_COLOR_COLOR_SPACE_CONVERSION_H_
 
+#include <stdexcept>
 #include <vector>
 
 #include "dali/pipeline/operator/checkpointing/stateless_operator.h"
@@ -31,7 +32,20 @@ class ColorSpaceConversion : public StatelessOperator<Backend> {
         input_type_(spec.GetArgument<DALIImageType>("image_type")),
         output_type_(spec.GetArgument<DALIImageType>("output_type")),
         in_nchannels_(NumberOfChannels(input_type_)),
-        out_nchannels_(NumberOfChannels(output_type_)) {
+        out_nchannels_(NumberOfChannels(output_type_)),
+        white_point_(spec.GetArgument<float>("white_point")) {
+    if (white_point_ != 50.0f && white_point_ != 65.0f) {
+      throw std::invalid_argument(make_string("Unsupported white point: ", white_point_,
+                                             ". Supported values are 50 (D50) and 65 (D65)."));
+    }
+    if (input_type_ == DALI_LAB || output_type_ == DALI_LAB) {
+      DALIImageType other = input_type_ == DALI_LAB ? output_type_ : input_type_;
+      if (other != DALI_RGB && other != DALI_BGR) {
+        throw std::invalid_argument(make_string(
+            "Unsupported conversion from ", input_type_, " to ", output_type_,
+            ". LAB is supported only to and from RGB and BGR."));
+      }
+    }
   }
 
  protected:
@@ -65,6 +79,7 @@ class ColorSpaceConversion : public StatelessOperator<Backend> {
   const DALIImageType output_type_;
   const int in_nchannels_;
   const int out_nchannels_;
+  float white_point_ = 65.0f;
 };
 
 }  // namespace dali

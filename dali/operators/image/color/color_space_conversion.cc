@@ -1,4 +1,4 @@
-// Copyright (c) 2018-2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2018-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,12 +19,23 @@
 namespace dali {
 
 DALI_SCHEMA(ColorSpaceConversion)
-    .DocStr(R"code(Converts between various image color models.)code")
+    .DocStr(R"code(Converts between various image color models.
+
+LAB conversions are supported only to and from RGB and BGR. For uint8 LAB, the channels are
+encoded as ``L = L* * 255 / 100``, ``a = a* + 128``, and ``b = b* + 128``, as in OpenCV.)code")
     .NumInput(1)
     .NumOutput(1)
     .InputLayout({"FDHWC", "FHWC", "DHWC", "HWC"})
     .AddArg("image_type", R"code(The color space of the input image.)code", DALI_IMAGE_TYPE)
     .AddArg("output_type", R"code(The color space of the output image.)code", DALI_IMAGE_TYPE)
+    .AddOptionalArg<float>("white_point",
+        R"code(Reference white point illuminant for conversions to or from CIELAB.
+
+Supported values are ``65`` (D65 standard illuminant used by sRGB and OpenCV) and
+``50`` (D50 standard illuminant used by ICC color profiles). This argument has no effect on
+other conversions. For D65, the CPU backend uses OpenCV; GPU results can differ by up to 3
+levels per channel.)code",
+        65.0f)
     .AllowSequences()
     .SupportVolumetric();
 
@@ -51,7 +62,7 @@ void ColorSpaceConversion<CPUBackend>::RunImpl(Workspace &ws) {
           CreateMatFromPtr(height, width, GetOpenCvChannelType(in_nchannels_), in_view[i].data);
         auto cv_out =
           CreateMatFromPtr(height, width, GetOpenCvChannelType(out_nchannels_), out_view[i].data);
-        OpenCvColorConversion(input_type_, cv_in, output_type_, cv_out);
+        OpenCvColorConversion(input_type_, cv_in, output_type_, cv_out, white_point_);
       }, in_sh.tensor_size(i));
   }
   thread_pool.RunAll();
