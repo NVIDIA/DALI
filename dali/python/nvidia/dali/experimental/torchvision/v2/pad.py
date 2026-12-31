@@ -36,10 +36,10 @@ class _PadBase(Operator):
     Parameters
     ----------
     padding : int or sequence
-        Padding on each border. If a single int is provided this is used to pad all borders.
-        If sequence of length 2 is provided this is the padding on left/right and top/bottom
-        respectively. If a sequence of length 4 is provided this is the padding for the left,
-        top, right and bottom borders respectively.
+        Padding on each border. If a single int or a sequence of length 1 is provided this is
+        used to pad all borders. If sequence of length 2 is provided this is the padding on
+        left/right and top/bottom respectively. If a sequence of length 4 is provided this is the
+        padding for the left, top, right and bottom borders respectively.
     fill : number or tuple or dict, optional, default = 0
         Pixel fill value used when the padding_mode is constant.
     device : Literal["cpu", "gpu"], optional, default = "cpu"
@@ -59,13 +59,15 @@ class _PadBase(Operator):
                 padding,
             )
         elif isinstance(padding, Sequence):
-            if len(padding) == 2:
+            if len(padding) == 1:
+                return (padding[0], padding[0], padding[0], padding[0])
+            elif len(padding) == 2:
                 return (padding[0], padding[1], padding[0], padding[1])
             elif len(padding) == 4:
                 return tuple(padding)
 
         raise TypeError(
-            f"Padding must be an int or a sequence of length 2 or 4, got {type(padding)}"
+            f"Padding must be an int or a sequence of length 1, 2 or 4, got {type(padding)}"
         )
 
     def __init__(
@@ -201,10 +203,10 @@ class Pad:
     Parameters
     ----------
     padding : int or sequence
-        Padding on each border. If a single int is provided this is used to pad all borders.
-        If sequence of length 2 is provided this is the padding on left/right and top/bottom
-        respectively. If a sequence of length 4 is provided this is the padding for the left,
-        top, right and bottom borders respectively.
+        Padding on each border. If a single int or a sequence of length 1 is provided this is
+        used to pad all borders. If sequence of length 2 is provided this is the padding on
+        left/right and top/bottom respectively. If a sequence of length 4 is provided this is the
+        padding for the left, top, right and bottom borders respectively.
     fill : number or tuple or dict, optional, default = 0
         Pixel fill value used when the padding_mode is constant.
     padding_mode : Literal["constant", "edge", "reflect", "symmetric"], optional,
