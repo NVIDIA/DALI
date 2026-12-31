@@ -1,4 +1,4 @@
-// Copyright (c) 2022, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// Copyright (c) 2022, 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -95,6 +95,8 @@ class VideoInput : public InputOperator<Backend> {
         device_id_(spec.GetArgument<int>("device_id")),
         batch_size_(spec.GetArgument<int>("max_batch_size")),
         last_sequence_policy_(spec.GetArgument<std::string>("last_sequence_policy")) {
+    DALI_ENFORCE(sequence_length_ >= 1,
+                 make_string("sequence_length must be at least 1, got ", sequence_length_, "."));
     DALI_ENFORCE(
         last_sequence_policy_ == "partial" || last_sequence_policy_ == "pad",
         make_string("Provided `last_sequence_policy` is not supported: ", last_sequence_policy_));
