@@ -22,8 +22,19 @@ from typing import Any, TypeGuard
 
 from nose_utils import SkipTest
 
+import nvidia.dali.backend as _backend
 import nvidia.dali.experimental.dynamic as ndd
 from nvidia.dali.experimental.dynamic._capture import CapturedBatch
+
+
+def require_gpu(func):
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        if _backend.GetCUDADeviceCount() == 0:
+            raise SkipTest("At least 1 device needed for the test")
+        return func(*args, **kwargs)
+
+    return wrapper
 
 
 def _is_captured(batch) -> TypeGuard[CapturedBatch]:

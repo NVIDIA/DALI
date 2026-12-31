@@ -14,7 +14,9 @@
 
 #include <stdexcept>
 #include <cstring>
+#include <type_traits>
 #include "dali/core/mm/default_resources.h"
+#include "dali/core/cuda_availability.h"
 #include "dali/core/error_handling.h"
 #include "dali/core/format.h"
 #include "dali/core/mm/malloc_resource.h"
@@ -99,7 +101,9 @@ struct DefaultResources {
  private:
   template <typename Ptr>
   void Release(Ptr &p) noexcept(false) {
-    if (cudaGetLastError() == cudaErrorCudartUnloading) {
+    constexpr bool is_host = std::is_same_v<Ptr, decltype(host)>;
+    if (cudaGetLastError() == cudaErrorCudartUnloading ||
+        (!is_host && p && CUDAUnavailableReason())) {
       Abandon(p);
     } else {
       p = {};

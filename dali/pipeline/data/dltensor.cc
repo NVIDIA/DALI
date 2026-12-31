@@ -13,9 +13,11 @@
 // limitations under the License.
 
 #include <cuda_runtime_api.h>
+#include <unistd.h>
 #include <chrono>
 #include <condition_variable>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -62,10 +64,13 @@ class DLTensorGraveyard {
   }
 
   static DLTensorGraveyard &instance(int dev) {
-    static std::vector<DLTensorGraveyard> inst = []() {
+    static auto inst = []() {
       int ndev = 0;
       CUDA_CALL(cudaGetDeviceCount(&ndev));
-      std::vector<DLTensorGraveyard> ret(ndev);
+      auto del = [pid = getpid()](DLTensorGraveyard *ptr) {
+        if (pid == getpid()) delete[] ptr;
+      };
+      std::unique_ptr<DLTensorGraveyard[], decltype(del)> ret(new DLTensorGraveyard[ndev], del);
       for (int i = 0; i < ndev; i++)
         ret[i].device_id_ = i;
       return ret;

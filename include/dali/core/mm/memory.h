@@ -19,6 +19,7 @@
 #include <utility>
 #include "dali/core/mm/default_resources.h"
 #include "dali/core/access_order.h"
+#include "dali/core/cuda_availability.h"
 
 namespace dali {
 namespace mm {
@@ -71,6 +72,9 @@ Deleter GetDeleter(memory_resource<Kind> *resource, size_t size, size_t alignmen
   del.size = size;
   del.alignment = alignment;
   del.free = [](void *res_vptr, void *mem, size_t sz, size_t align) {
+    if (is_device_accessible<Kind> && CUDAUnavailableReason()) {
+      return;
+    }
     static_cast<memory_resource<Kind>*>(res_vptr)->deallocate(mem, sz, align);
   };
   return del;
@@ -89,6 +93,9 @@ AsyncDeleter GetDeleter(async_memory_resource<Kind> *resource,
   del.alignment = alignment;
   del.release_on_stream = stream;
   del.free = [](void *res_vptr, void *mem, size_t sz, size_t align, cudaStream_t s) {
+    if (is_device_accessible<Kind> && CUDAUnavailableReason()) {
+      return;
+    }
     auto *rsrc = static_cast<async_memory_resource<Kind>*>(res_vptr);
     if (s != host_sync) {
       rsrc->deallocate_async(mem, sz, align, s);
