@@ -300,18 +300,28 @@ DALIDataType HeaderData::type() const {
 }
 
 size_t HeaderData::size() const {
+  // The product of the non-zero extents is validated even if the shape contains a zero extent.
+  // Otherwise, a zero placed before huge extents would mask an overflow, and the (empty) shape
+  // with wrapped-around strides and volumes would reach the downstream kernels, e.g. the
+  // transposition of Fortran-ordered arrays.
+  constexpr size_t kMaxElements = static_cast<size_t>(std::numeric_limits<int64_t>::max());
   size_t result = 1;
+  bool empty = false;
   for (auto dim : shape) {
     auto extent = static_cast<size_t>(dim);
+    if (extent == 0) {
+      empty = true;
+      continue;
+    }
     size_t product;
-    const bool overflow = mul_overflow(product, result, extent);
+    const bool overflow = mul_overflow(product, result, extent) || product > kMaxElements;
     DALI_ENFORCE(!overflow,
                  make_string("Numpy array shape is too large: requested ", result, " * ",
-                             extent, " elements exceeds the maximum ",
-                             std::numeric_limits<size_t>::max(), " elements."));
+                             extent, " elements exceeds the maximum ", kMaxElements,
+                             " elements."));
     result = product;
   }
-  return result;
+  return empty ? 0_uz : result;
 }
 
 size_t HeaderData::nbytes() const {
